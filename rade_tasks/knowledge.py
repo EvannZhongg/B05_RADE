@@ -12,6 +12,7 @@ from pathlib import Path
 from .evaluation import evaluate
 from .experiments import ExperimentRecord
 from .scene import SceneState
+from .memory.search import explain_memory, search_memories
 
 
 EXPECTED_VALUE_EFFECTS = ("improved", "regressed", "unchanged")
@@ -83,7 +84,7 @@ def _identifier(kind: str, value: object) -> str:
     return f"{kind}_{sha256(_encode(value).encode('utf-8')).hexdigest()}"
 
 
-def _scope(scene: SceneState) -> dict[str, str]:
+def scene_scope(scene: SceneState) -> dict[str, str]:
     workers, tasks = len(scene.snapshot.P), len(scene.snapshot.v)
     density = scene.query("P.positive_fraction")
     assert isinstance(density, (int, float))
@@ -181,7 +182,7 @@ class KnowledgeService:
                 first, second = sorted(evidence, key=lambda item: _encode(item["profile"]))
                 reference, alternative = first["profile"], second["profile"]
                 direction = _compare(second["expected_value"], first["expected_value"])
-                scope = _scope(scene)
+                scope = scene_scope(scene)
                 knowledge_id = _identifier("knowledge", (scope, reference, alternative))
                 prior = db.execute(
                     """SELECT reflection_id, version FROM reflections
@@ -225,10 +226,16 @@ class KnowledgeService:
         )
         return knowledge
 
-    def query(self, scene: SceneState, *, limit: int = 5) -> list[dict]:
+    def search(self, scene: SceneState, *, query: str = "", limit: int = 5) -> dict:
+        if not isinstance(query, str) or len(query) > 500:
+            raise ValueError("query must be text of at most 500 characters")
+        knowledge = self._query_comparisons(scene, limit=limit)
+        return {"knowledge": knowledge, "memories": search_memories(self._database, scene_scope(scene), query, limit)}
+
+    def _query_comparisons(self, scene: SceneState, *, limit: int) -> list[dict]:
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("limit must be an integer between 1 and 20")
-        scope = _scope(scene)
+        scope = scene_scope(scene)
         other_scale = "large" if scope["task_scale"] == "small" else "small"
         # Rank before checking status so a local conflict suppresses transfer for that strategy pair.
         with closing(self._connect()) as db:
@@ -258,6 +265,8 @@ class KnowledgeService:
         return [json.loads(payload) for payload, in rows]
 
     def explain(self, identifier: str, *, version: int | None = None) -> dict:
+        if identifier.startswith("memory_"):
+            return explain_memory(self._database, identifier, version)
         with closing(self._connect()) as db:
             if identifier.startswith("reflection_"):
                 if version is not None:

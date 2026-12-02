@@ -1,5 +1,6 @@
 """Native OpenAI wire protocols, shared by official and relay endpoints."""
 
+import json
 from importlib.metadata import version
 from typing import Callable
 
@@ -148,6 +149,11 @@ class OpenAIProvider(ModelProvider):
             ]
         if request.max_generation_tokens is not None:
             arguments["max_output_tokens"] = request.max_generation_tokens
+        if request.response_schema is not None:
+            arguments["text"] = {"format": {
+                "type": "json_schema", "name": "structured_response", "strict": True,
+                "schema": request.response_schema,
+            }}
 
         reasoning_text = ""
         completed = None
@@ -241,6 +247,8 @@ class OpenAIProvider(ModelProvider):
 
     def count_input_tokens(self, request: LLMRequest) -> int:
         messages = _request_messages(request)
+        if request.response_schema is not None:
+            messages.append({"role": "system", "content": json.dumps(request.response_schema, ensure_ascii=False)})
         tools = _request_tools(request)
         # Only the Chat serializer replays the display summary in
         # reasoning_content; Responses replays native reasoning items instead.
@@ -289,6 +297,12 @@ class OpenAIProvider(ModelProvider):
             arguments["tools"] = tools
         if request.max_generation_tokens is not None:
             arguments["max_tokens" if self._deepseek else "max_completion_tokens"] = request.max_generation_tokens
+        if request.response_schema is not None:
+            arguments["response_format"] = {
+                "type": "json_schema", "json_schema": {
+                    "name": "structured_response", "strict": True, "schema": request.response_schema,
+                },
+            }
         content = ""
         reasoning_text = ""
         calls = ToolCallStreamAssembler(self._model)

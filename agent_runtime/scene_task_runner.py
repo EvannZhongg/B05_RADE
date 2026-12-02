@@ -14,12 +14,14 @@ from agent_core import AgentCancelled, JobManager, Session, TokenUsage, TurnCont
 from agent_core.atomic import atomic_write_bytes
 from rade_tasks.algorithms.registry import BUILTIN_STRATEGIES
 from rade_tasks.knowledge import KnowledgeService
+from rade_tasks.memory.migrations import initialize_database
 from rade_tasks.results import select_result
 
 from .callbacks import RuntimeCallbacks
 from .config import load_scene_task_config
 from .execution_plane import ExecutionPlane
 from .experiments import ExperimentRunner
+from .memory_collector import collect_scene_run
 from .scene_input import DEFAULT_SCENE_MODE, prepare_scene_input, validate_scene_mode
 
 
@@ -48,6 +50,7 @@ class SceneTaskRunner:
         self.callbacks = callbacks
         self._knowledge = knowledge
         self._config_path = config_path
+        self._memory_database = config_path.parent / "knowledge.sqlite3"
         self.turn_id: str | None = None
         self.task_id: str | None = None
         self.control: TurnControl | None = None
@@ -135,7 +138,7 @@ class SceneTaskRunner:
         }
         plane = None
         jobs = None
-        memory = None
+        scene = None
         assembling = False
         startup_failed = False
         usage = None
@@ -195,7 +198,9 @@ class SceneTaskRunner:
                 prompt.update(
                     baseline=baseline,
                     objective=(
-                        "Use knowledge_query to look for relevant experience. Reflect on the baseline and "
+                        "Use knowledge_query to search verified comparisons and candidate experience. "
+                        "Candidate memories require current-scene experiments; never treat their confidence as a score. "
+                        "Reflect on the baseline and "
                         "use registered experiments to test improvements. Compare completed experiments with "
                         "experiment_get; inspect diagnostics and per-task deltas, and adjust schema-valid "
                         "parameters or seed when testing a hypothesis. Submit supported findings with "
@@ -203,11 +208,8 @@ class SceneTaskRunner:
                         "will validate and export the best allocation after this turn."
                     ),
                 )
-                memory = plane.memory
-                if memory is not None:
-                    memory.begin_turn()
                 tools = plane.select_main_tools(replace(
-                    plane.tool_context, scene=scene, deadline=deadline, knowledge=self._knowledge,
+                    plane.tool_context, scene=scene, deadline=deadline, knowledge=self._knowledge, memory=None,
                 ))
                 reflection = plane.agent.run(
                     json.dumps(prompt, ensure_ascii=False, indent=2),
@@ -253,20 +255,31 @@ class SceneTaskRunner:
                 if task["status"] != "completed":
                     if jobs is not None:
                         jobs.cancel_and_discard(task_id)
-                    if memory is not None:
-                        memory.discard_pending()
                     task["elapsed_seconds"] = monotonic() - started_at
                     try:
                         session.record_application_event("scene_task", task.copy())
                     except (OSError, ValueError) as error:
                         warnings.append(f"Could not persist scene task status: {error}")
-                elif memory is not None:
-                    try:
-                        memory.reconcile_pending(check_cancelled=control.raise_if_cancelled)
-                    except AgentCancelled:
-                        warnings.append("Scene task budget expired during long-term memory update")
-                    except Exception as error:
-                        warnings.append(f"Long-term memory update failed: {error}")
+                try:
+                    initialize_database(self._memory_database)
+                    collect_scene_run(
+                        self._memory_database, session, task, files=files, scene=scene,
+                        reflections_database=self._memory_database, output_directory=output_directory,
+                    )
+                    if task["status"] == "completed" and plane is not None and plane.scene_memory is not None:
+                        control.raise_if_cancelled()
+                        plane.scene_memory.on_call = lambda call: session.auxiliary_model_completed(
+                            call, model=plane.provider.model_name, turn_id=task_id,
+                        )
+                        summary = plane.scene_memory.summarize(
+                            self._memory_database, task_id, check_cancelled=control.raise_if_cancelled,
+                        )
+                        if summary.status == "failed":
+                            warnings.append(f"Scene experience summary failed: {summary.error}")
+                except AgentCancelled:
+                    warnings.append("Scene task budget expired during experience summary")
+                except Exception as error:
+                    warnings.append(f"Scene experience archival failed: {error}")
             finally:
                 try:
                     if mode == "norethink" and jobs is not None:

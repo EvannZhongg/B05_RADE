@@ -96,7 +96,7 @@ stdio 的相对 cwd 基于运行文件目录解析，未配置时使用该目录
 - Runtime phase 回调
 - 通过现有实验执行器运行基线；`rethink` 额外运行一次 Agent Turn，并从本次实验选出期望值最高的合法分配
 - 原子写入 `output/<mode>/<输入文件名>`，将任务终态写入 Session Journal
-- `rethink` 成功交付后的长期记忆 reconcile
+- 任务终态后的原始证据归档，以及 `rethink` 成功交付后的候选经验提取
 
 `RuntimeCallbacks` 是 Runtime 对宿主的窄接口，用于发布事件、phase、计划与 MCP 状态，以及请求授权或向用户提问。
 
@@ -114,6 +114,24 @@ SQLite 文件 `knowledge.sqlite3` 位于配置目录，由多个 Session 共享�
 同场景、同方向的重复证据保留来源并指向原记录。新观察产生新的知识版本。
 观测方向不一致时，当前版本标记为冲突并退出常规检索。通过 `knowledge_explain`
 可按 ID 查阅验证状态、历史版本及关联实验。
+
+`rade_tasks/memory/` 与正式反思知识共用该 SQLite 文件，保存场景任务、原始证据、候选经验及其版本。
+`SceneTaskRunner` 在任务终态持久化后调用 `memory_collector.py`，从 Session 和运行文件读取证据；
+最终结果必须与本次选中的实验分配一致，并通过原始场景的期望值复算。
+实验事件只保留在事件档案中，分配文件独立归档。领域模块不依赖 Core、Runtime 或前端。
+
+成功的 `rethink` 任务在 `memory.enabled` 开启时，通过当前执行面的 `MemorySummarizer` 提取至多一条候选经验。
+模型调用和取消检查由 Runtime 适配现有 Core 机制；候选校验、证据归属与事务存储由领域层负责。
+Chat Completions 使用 `response_format.json_schema`，Responses 使用 `text.format`；
+服务端与本地校验复用同一个 JSON Schema，提示只描述经验筛选标准。
+请求默认不额外限制生成 token，仍受场景剩余时间和模型上下文约束。
+矩阵原文保留在档案中，模型输入复用已有的场景统计。摘要失败只记录失败与 warning，不改变已交付结果。
+
+`knowledge_query` 是统一检索入口：返回 `knowledge` 中的已验证策略比较和 `memories` 中的候选经验，
+可用 `query` 搜索候选文本。结构匹配使用原始场景计算的类别，不依赖模型生成的特征；
+同规模结果优先，引用已冲突正式知识的候选也退出检索。`knowledge_explain` 支持候选 ID、版本和来源证据 ID。
+候选经验仍须在当前场景复测。场景 Turn 不注入通用 `remember` 能力，子 Agent 沿用父上下文的能力边界；
+Core 的运行级偏好、事实与决策记忆机制继续供通用调用方复用。
 
 ## 配置与默认资源
 
@@ -136,7 +154,7 @@ SQLite 文件 `knowledge.sqlite3` 位于配置目录，由多个 Session 共享�
 }
 ```
 
-`budget_seconds` 是任务执行预算。到达截止时间时，Runtime 通过取消机制停止求解和模型等待。结果在预算内提交后，长期记忆合并也只使用剩余预算。
+`budget_seconds` 是任务执行预算。到达截止时间时，Runtime 通过取消机制停止求解和模型等待。结果在预算内提交后，候选经验提取也只使用剩余预算。
 | `.env` | `${ENV_NAME}` 引用的密钥，由 `settings.py` 读写 |
 | `prompts/` | `Soul.md`、`SubAgent.md`、`Consolidator.md`、`RunMemory.md` |
 | `skills/` | standalone Skill |

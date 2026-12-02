@@ -467,6 +467,34 @@ describe('reducer', () => {
     expect(state.entries.at(-1)).toMatchObject({ text: 'Cancelled.' });
   });
 
+  it('keeps an exported result after the budget expires', () => {
+    let state = ready();
+    state = reducer(state, { type: 'submit', turnId: 't1', text: 'work' });
+    state = reducer(state, {
+      type: 'message',
+      message: { ...RUNTIME_READY, phase: 'idle', turn_id: null },
+    });
+    state = reducer(state, {
+      type: 'message',
+      message: {
+        type: 'scene_task_timed_out',
+        turn_id: 't1',
+        task: {
+          task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'timed_out',
+          elapsed_seconds: 5, output_path: 'output/rethink/scene1_1.json', expected_value: 8,
+          experiment_id: 'candidate', baseline_experiment_id: 'baseline', baseline_expected_value: 7.5,
+          error: { type: 'TimeoutError', message: 'expired', details: {} },
+        },
+        error: { type: 'TimeoutError', message: 'expired', details: {} },
+      },
+    });
+    expect(state.sceneTask).toMatchObject({
+      status: 'timed_out', output_path: 'output/rethink/scene1_1.json', expected_value: 8,
+    });
+    expect(state.turnId).toBeNull();
+    expect(state.entries.at(-1)).toMatchObject({ level: 'error' });
+  });
+
   it('keeps the session usable after a failed turn', () => {
     let state = ready();
     state = reducer(state, { type: 'submit', turnId: 't1', text: 'work' });

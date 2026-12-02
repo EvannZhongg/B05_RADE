@@ -72,7 +72,7 @@ export function Composer({ runtime }: { runtime: SessionRuntime }) {
       />}
     </div>
     <div className="composer">
-      {runtime.sceneTask?.status === "completed" && <p role="status">{runtime.sceneTask.output_path} · 期望值 {runtime.sceneTask.expected_value.toPrecision(8)}</p>}
+      {(runtime.sceneTask?.status === "completed" || runtime.sceneTask?.status === "timed_out") && runtime.sceneTask.output_path !== undefined && runtime.sceneTask.expected_value !== undefined && <p role="status">{runtime.sceneTask.output_path} · 期望值 {runtime.sceneTask.expected_value.toPrecision(8)}</p>}
       {runtime.sceneTask?.status === "interrupted" && <p role="status">{runtime.sceneTask.error.message}</p>}
       <div className="json-file-row">
         <FileJson size={16} aria-hidden="true" />

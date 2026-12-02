@@ -560,6 +560,7 @@ function applyMessage(state: State, message: Incoming): State {
       return {
         ...state,
         turnId: null,
+        sceneTask: message.task,
         entries: [
           ...state.entries,
           {
@@ -576,6 +577,7 @@ function applyMessage(state: State, message: Incoming): State {
       return {
         ...state,
         turnId: null,
+        sceneTask: message.task,
         entries: [
           ...state.entries,
           {

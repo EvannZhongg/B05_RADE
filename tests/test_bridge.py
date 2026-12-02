@@ -1191,8 +1191,17 @@ class InterruptedTurnTest(BridgeTestCase):
         terminal = emitted(self.stdout)[-1]
         self.assertEqual(terminal["type"], "scene_task_timed_out")
         self.assertEqual(terminal["error"]["message"], "Scene task exceeded 5 seconds")
-        self.assertFalse((self.root / "output").exists())
+        output = self.root / "output" / "rethink" / "scene1_1.json"
+        self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"allocation": [0, 1]})
+        self.assertEqual(terminal["task"]["output_path"], str(output))
+        self.assertEqual(terminal["task"]["expected_value"], 8)
+        self.assertEqual(terminal["task"]["baseline_expected_value"], 8)
         self.assertEqual(self.store.load(self.session_id).journal[-1].payload, terminal["task"])
+        with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT status, final_expected_value FROM scene_runs").fetchone(),
+                             ("timed_out", 8))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM raw_documents WHERE document_type = 'final_result'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM summary_runs").fetchone()[0], 0)
 
     def test_baseline_config_is_reloaded_for_both_scene_modes(self) -> None:
         message = {"turn_id": "initial", "scene_input": "scene1_1.json", "mode": "norethink"}

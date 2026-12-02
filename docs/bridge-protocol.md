@@ -225,6 +225,17 @@ fails the task before execution.
 Runtime writes `output/<mode>/<scene_input>` and records the task result in the Session journal.
 The latest task is available as `runtime_state.scene_task` after reopening.
 
+When the scene budget expires, Runtime stops active work, revalidates this task's
+completed experiment allocations and exports the one with the highest expected
+value, including the baseline. It then persists and emits `scene_task_timed_out`.
+An exported timeout result carries `task.output_path`, `expected_value` and
+`experiment_id`, plus baseline metadata when available; its status stays
+`timed_out`. The result and timeout error are both archived. Unfinished solvers do
+not supply intermediate allocations. If no valid allocation exists, the timeout
+has no output path and `error.details.result_error` describes the missing result.
+An export failure produces `scene_task_failed` without an output path. User
+cancellation produces `scene_task_cancelled` and does not export a result.
+
 Candidates have `P[i][j] > 0`. The `T` and `W` features count tasks or
 units without candidates and summarize candidate counts across tasks or units,
 respectively. Distributions use nearest-rank `p10` and `p90` and the

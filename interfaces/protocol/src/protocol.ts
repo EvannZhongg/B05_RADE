@@ -128,7 +128,12 @@ export type SceneTask = {
 } & (
   | { status: 'running' }
   | { status: 'cancelled'; elapsed_seconds: number }
-  | { status: 'failed' | 'timed_out'; elapsed_seconds: number; error: RuntimeFailure }
+  | { status: 'failed'; elapsed_seconds: number; error: RuntimeFailure }
+  | {
+      status: 'timed_out'; elapsed_seconds: number; error: RuntimeFailure;
+      output_path?: string; expected_value?: number; experiment_id?: string;
+      baseline_experiment_id?: string; baseline_expected_value?: number;
+    }
   | { status: 'interrupted'; error: RuntimeFailure }
   | {
       status: 'completed'; elapsed_seconds: number; output_path: string;

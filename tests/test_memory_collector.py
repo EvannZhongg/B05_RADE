@@ -350,11 +350,16 @@ def _completed_sources(tmp_path):
     return path, session, finished, output, scene, files, result
 
 
-def test_final_result_error_and_terminal_status(tmp_path):
+@pytest.mark.parametrize("status", ["completed", "timed_out"])
+def test_final_result_error_and_terminal_status(tmp_path, status):
     path, session, finished, output, scene, files, result = _completed_sources(tmp_path)
+    finished["status"] = status
+    if status == "timed_out":
+        finished["error"] = {"type": "TimeoutError", "message": "Scene task exceeded its budget"}
+        session.record_application_event("scene_task", finished.copy())
     collect_scene_run(path, session, finished, output_directory=output, scene=scene, files=files)
     run = _rows(path, "scene_runs")[0]
-    assert run["status"] == "completed" and run["finished_at"] is not None
+    assert run["status"] == status and run["finished_at"] is not None
     assert run["selected_experiment_id"] == "e" and run["final_expected_value"] == 8
     assert next(row["content"] for row in _rows(path, "raw_documents")
                 if row["document_type"] == "final_result") == result.read_text(encoding="utf-8")
@@ -366,8 +371,10 @@ def test_final_result_error_and_terminal_status(tmp_path):
 
 
 @pytest.mark.parametrize("corruption", ["overwritten_output", "wrong_score", "foreign_experiment", "invalid_allocation"])
-def test_final_result_requires_this_runs_verified_allocation(tmp_path, corruption):
+@pytest.mark.parametrize("status", ["completed", "timed_out"])
+def test_final_result_requires_this_runs_verified_allocation(tmp_path, corruption, status):
     path, session, finished, output, scene, files, result = _completed_sources(tmp_path)
+    finished["status"] = status
     if corruption == "overwritten_output":
         result.write_text('{"allocation":[1,0]}', encoding="utf-8")
     elif corruption == "wrong_score":

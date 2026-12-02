@@ -66,7 +66,7 @@ def _outcome_documents(task_id: str, task: dict[str, object], digest: str | None
                        output_directory: Path | None, events: tuple[JournalEvent, ...],
                        files: Workspace | None, scene: SceneInput | None) -> list[tuple[object, ...]]:
     documents = []
-    if task.get("status") == "completed" and task.get("output_path") is not None and output_directory is not None:
+    if task.get("status") in {"completed", "timed_out"} and task.get("output_path") is not None and output_directory is not None:
         if files is None or scene is None:
             raise ValueError("SceneInput and Workspace are required to verify a final result")
         validate_scene_mode(task.get("mode"))

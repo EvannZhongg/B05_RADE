@@ -307,7 +307,8 @@ export function App(props: AppProps): React.ReactElement {
 
         <Transcript state={state} />
 
-        {state.sceneTask?.status === 'completed' ? (
+        {(state.sceneTask?.status === 'completed' || state.sceneTask?.status === 'timed_out')
+          && state.sceneTask.output_path !== undefined && state.sceneTask.expected_value !== undefined ? (
           <Text>Result saved to {state.sceneTask.output_path} · Expected value {state.sceneTask.expected_value.toPrecision(8)}</Text>
         ) : state.sceneTask?.status === 'interrupted' ? (
           <Text color="yellow">{state.sceneTask.error.message}</Text>

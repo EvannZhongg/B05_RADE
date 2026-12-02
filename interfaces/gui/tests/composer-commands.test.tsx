@@ -83,6 +83,19 @@ describe("Scene composer", () => {
   const refresh = () => container.querySelector<HTMLButtonElement>('[aria-label="重新加载运行环境"]')!;
   const run = () => container.querySelector<HTMLButtonElement>(".json-run")!;
 
+  it.each([true, false])("restores a timed out task with exported result: %s", async (exported) => {
+    await receive({ ...snapshot, scene_task: {
+      task_id: "task", filename: "scene1_1.json", mode: "rethink", status: "timed_out",
+      elapsed_seconds: 5, error: { type: "TimeoutError", message: "Scene budget expired", details: {} },
+      ...(exported ? {
+        output_path: "output/rethink/scene1_1.json", expected_value: 8, experiment_id: "candidate",
+        baseline_experiment_id: "baseline", baseline_expected_value: 7.5,
+      } : {}),
+    } });
+    expect(container.textContent?.includes("output/rethink/scene1_1.json")).toBe(exported);
+    expect(container.textContent?.includes("期望值 8.0000000")).toBe(exported);
+  });
+
   it("previews a listed scene and keeps the selection during runtime refresh", async () => {
     await select("scene1_1.json");
     expect(container.querySelector('input[type="file"]')).toBeNull();

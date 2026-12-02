@@ -112,8 +112,9 @@ class SceneTaskRunner:
                 budget_exhausted = True
             return budget_exhausted
 
-        control = TurnControl(deadline_reached)
-        reflection_control = TurnControl(lambda: control.cancelled) if mode == "rethink" else None
+        control = TurnControl()
+        execution_control = TurnControl(lambda: control.cancelled or deadline_reached())
+        reflection_control = TurnControl(lambda: execution_control.cancelled) if mode == "rethink" else None
         task_id = uuid4().hex
         with self._lock:
             if self.turn_id is not None:
@@ -142,126 +143,151 @@ class SceneTaskRunner:
         assembling = False
         startup_failed = False
         usage = None
+        experiments = None
+        baseline_id = None
         warnings: list[str] = []
+        timeout_error = None
         try:
-            session.record_application_event("scene_task", task.copy())
-            control.raise_if_cancelled()
-            config = load_scene_task_config(self._config_path)
-            deadline = started_at + config.budget_seconds
-            control.raise_if_cancelled()
-            mode = validate_scene_mode(mode)
-            if not isinstance(filename, str):
-                raise ValueError("scene_task_start requires a scene filename")
-            scene = prepare_scene_input(input_directory, filename, files)
-            task["scene_digest"] = scene.digest
-            prompt = json.loads(scene.text)
-            prompt["mode"] = mode
-            if mode == "norethink":
-                jobs = JobManager(session)
-                jobs.set_update_callback(self.callbacks.on_job_update)
-                experiments = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files)
-                session.add_item("user", json.dumps(prompt, ensure_ascii=False, indent=2),
-                                 timestamp_utc=datetime.now(timezone.utc))
-                self.callbacks.on_phase("running", ())
-            else:
-                assembling = True
-                plane = ensure_plane(control)
-                assembling = False
-                assert plane.agent is not None and plane.tool_context is not None and plane.jobs is not None
-                jobs = plane.jobs
-                experiments = plane.tool_context.experiments
-                assert experiments is not None
-                self.callbacks.on_phase("running", plane.runtime_warnings)
-                plane.runtime_warnings = ()
-            control.raise_if_cancelled()
-            submission = experiments.submit(
-                config.baseline_strategy_id, config.baseline_config_id, scene, task_id, deadline=deadline,
-            )
-            baseline_id = submission["experiment_id"]
-            assert isinstance(baseline_id, str)
-            while jobs.get(baseline_id).status in {"submitted", "running"}:
-                control.raise_if_cancelled()
-                jobs.wait_for_update(task_id)
-            jobs.drain_updates(task_id)
-            control.raise_if_cancelled()
-            baseline = experiments.get(baseline_id)
-            baseline_reason = baseline["diagnostic"]["message"] if baseline["diagnostic"] else baseline["status"]
-            if baseline["status"] == "timed_out":
-                raise TimeoutError(str(baseline_reason))
-            baseline_metrics = baseline["metrics"]
-            if not baseline["valid"] or not isinstance(baseline_metrics, dict):
-                raise ValueError(f"Baseline solver failed: {baseline_reason}")
-            candidate_ids = [baseline_id]
-            if plane is not None:
-                assert plane.tool_context is not None and plane.agent is not None
-                assert reflection_control is not None
-                prompt.update(
-                    baseline=baseline,
-                    strategies=experiments.strategies.discover(),
-                    objective=(
-                        "Use knowledge_query to search verified comparisons and candidate experience. "
-                        "Candidate memories require current-scene experiments; never treat their confidence as a score. "
-                        "Reflect on the baseline and "
-                        "use experiment_run to test improvements. Job completion automatically supplies evaluated "
-                        "metrics, diagnostics and a bounded comparison to the baseline. Inspect this feedback and adjust schema-valid "
-                        "parameters or seed when testing a hypothesis. Submit supported findings with "
-                        "reflection_propose. The runtime "
-                        "will validate and export the best allocation after this turn."
-                    ),
+            try:
+                session.record_application_event("scene_task", task.copy())
+                execution_control.raise_if_cancelled()
+                config = load_scene_task_config(self._config_path)
+                deadline = started_at + config.budget_seconds
+                execution_control.raise_if_cancelled()
+                mode = validate_scene_mode(mode)
+                if not isinstance(filename, str):
+                    raise ValueError("scene_task_start requires a scene filename")
+                scene = prepare_scene_input(input_directory, filename, files)
+                task["scene_digest"] = scene.digest
+                prompt = json.loads(scene.text)
+                prompt["mode"] = mode
+                if mode == "norethink":
+                    jobs = JobManager(session)
+                    jobs.set_update_callback(self.callbacks.on_job_update)
+                    experiments = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files)
+                    session.add_item("user", json.dumps(prompt, ensure_ascii=False, indent=2),
+                                     timestamp_utc=datetime.now(timezone.utc))
+                    self.callbacks.on_phase("running", ())
+                else:
+                    assembling = True
+                    plane = ensure_plane(execution_control)
+                    assembling = False
+                    assert plane.agent is not None and plane.tool_context is not None and plane.jobs is not None
+                    jobs = plane.jobs
+                    experiments = plane.tool_context.experiments
+                    assert experiments is not None
+                    self.callbacks.on_phase("running", plane.runtime_warnings)
+                    plane.runtime_warnings = ()
+                execution_control.raise_if_cancelled()
+                submission = experiments.submit(
+                    config.baseline_strategy_id, config.baseline_config_id, scene, task_id, deadline=deadline,
                 )
-                tools = plane.select_main_tools(replace(
-                    plane.tool_context, scene=scene, deadline=deadline, knowledge=self._knowledge,
-                    baseline_experiment_id=baseline_id,
-                ))
-                reflection = plane.agent.run(
-                    json.dumps(prompt, ensure_ascii=False, indent=2),
-                    turn_id=task_id,
-                    turn_control=reflection_control,
-                    on_event=lambda event: self.callbacks.on_event(event, task_id),
-                    tools=tools,
-                )
-                usage = reflection.usage
-                control.raise_if_cancelled()
-                candidate_ids.extend(
+                baseline_id = submission["experiment_id"]
+                assert isinstance(baseline_id, str)
+                while jobs.get(baseline_id).status in {"submitted", "running"}:
+                    execution_control.raise_if_cancelled()
+                    jobs.wait_for_update(task_id)
+                jobs.drain_updates(task_id)
+                execution_control.raise_if_cancelled()
+                baseline = experiments.get(baseline_id)
+                baseline_reason = baseline["diagnostic"]["message"] if baseline["diagnostic"] else baseline["status"]
+                if baseline["status"] == "timed_out":
+                    raise TimeoutError(str(baseline_reason))
+                baseline_metrics = baseline["metrics"]
+                if not baseline["valid"] or not isinstance(baseline_metrics, dict):
+                    raise ValueError(f"Baseline solver failed: {baseline_reason}")
+                if plane is not None:
+                    assert plane.tool_context is not None and plane.agent is not None
+                    assert reflection_control is not None
+                    prompt.update(
+                        baseline=baseline,
+                        strategies=experiments.strategies.discover(),
+                        objective=(
+                            "Use knowledge_query to search verified comparisons and candidate experience. "
+                            "Candidate memories require current-scene experiments; never treat their confidence as a score. "
+                            "Reflect on the baseline and "
+                            "use experiment_run to test improvements. Job completion automatically supplies evaluated "
+                            "metrics, diagnostics and a bounded comparison to the baseline. Inspect this feedback and adjust schema-valid "
+                            "parameters or seed when testing a hypothesis. Submit supported findings with "
+                            "reflection_propose. The runtime "
+                            "will validate and export the best completed allocation when this turn ends or the "
+                            "scene deadline is reached."
+                        ),
+                    )
+                    tools = plane.select_main_tools(replace(
+                        plane.tool_context, scene=scene, deadline=deadline, knowledge=self._knowledge,
+                        baseline_experiment_id=baseline_id,
+                    ))
+                    reflection = plane.agent.run(
+                        json.dumps(prompt, ensure_ascii=False, indent=2),
+                        turn_id=task_id,
+                        turn_control=reflection_control,
+                        on_event=lambda event: self.callbacks.on_event(event, task_id),
+                        tools=tools,
+                    )
+                    usage = reflection.usage
+                    execution_control.raise_if_cancelled()
+            except (KeyboardInterrupt, AgentCancelled):
+                if control.cancelled or not budget_exhausted:
+                    raise
+            except TimeoutError as error:
+                startup_failed = assembling
+                timeout_error = error
+
+            # Stop workers before selecting from this task's durable allocations.
+            if jobs is not None:
+                jobs.cancel_and_discard(task_id)
+            control.raise_if_cancelled()
+            result = None
+            result_error = None
+            if scene is not None and experiments is not None:
+                if baseline_id is not None:
+                    task["baseline_experiment_id"] = baseline_id
+                    baseline = experiments.get(baseline_id)
+                    if baseline["valid"] and isinstance(baseline["metrics"], dict):
+                        task["baseline_expected_value"] = baseline["metrics"]["expected_value"]
+                candidate_ids = [
                     job.job_id for job in session.jobs.values()
-                    if job.kind == "experiment" and job.turn_id == task_id and job.job_id != baseline_id
+                    if job.kind == "experiment" and job.turn_id == task_id
+                ]
+                try:
+                    result = select_result(scene.state.snapshot, experiments.allocations(scene, candidate_ids))
+                except ValueError as error:
+                    if timeout_error is None and not deadline_reached():
+                        raise
+                    result_error = asdict(runtime_error_info(error))
+            if deadline_reached():
+                timeout_error = TimeoutError(f"Scene task exceeded {config.budget_seconds} seconds")
+            if timeout_error is not None:
+                task.update(status="timed_out", error=asdict(runtime_error_info(timeout_error)))
+                if result_error is not None:
+                    task["error"]["details"] = {"result_error": result_error}
+            if result is not None:
+                output_path = output_directory / mode / filename
+                data = result.to_json()
+                # Commit is the point after which user cancellation can no longer win.
+                control.finish()
+                control.raise_if_cancelled()
+                atomic_write_bytes(output_path, data)
+                task.update(
+                    status="timed_out" if timeout_error is not None else "completed",
+                    output_path=str(output_path), expected_value=result.expected_value,
+                    experiment_id=result.experiment_id,
                 )
-            result = select_result(scene.state.snapshot, experiments.allocations(scene, candidate_ids))
-            output_path = output_directory / mode / filename
-            data = result.to_json()
-            # Commit is the point after which cancellation can no longer win.
-            control.finish()
-            control.raise_if_cancelled()
-            atomic_write_bytes(output_path, data)
-            task.update(
-                status="completed", output_path=str(output_path),
-                expected_value=result.expected_value, experiment_id=result.experiment_id,
-                baseline_experiment_id=baseline_id, baseline_expected_value=baseline_metrics["expected_value"],
-            )
-            task["elapsed_seconds"] = monotonic() - started_at
-            session.record_application_event("scene_task", task.copy())
         except (KeyboardInterrupt, AgentCancelled):
-            if budget_exhausted:
-                task.update(status="timed_out", error=asdict(runtime_error_info(
-                    TimeoutError(f"Scene task exceeded {config.budget_seconds} seconds"),
-                )))
-            else:
-                task.update(status="cancelled", error=None)
+            task.update(status="cancelled", error=None)
         except Exception as error:
             startup_failed = assembling
-            task.pop("output_path", None)
-            task.update(status="timed_out" if isinstance(error, TimeoutError) else "failed",
-                        error=asdict(runtime_error_info(error)))
+            task.update(status="failed", error=asdict(runtime_error_info(error)))
         finally:
             try:
-                if task["status"] != "completed":
-                    if jobs is not None:
-                        jobs.cancel_and_discard(task_id)
-                    task["elapsed_seconds"] = monotonic() - started_at
-                    try:
-                        session.record_application_event("scene_task", task.copy())
-                    except (OSError, ValueError) as error:
-                        warnings.append(f"Could not persist scene task status: {error}")
+                if jobs is not None and task["status"] not in {"completed", "timed_out"}:
+                    jobs.cancel_and_discard(task_id)
+                task["elapsed_seconds"] = monotonic() - started_at
+                try:
+                    session.record_application_event("scene_task", task.copy())
+                except (OSError, ValueError) as error:
+                    warnings.append(f"Could not persist scene task status: {error}")
                 try:
                     initialize_database(self._memory_database)
                     collect_scene_run(
@@ -269,12 +295,12 @@ class SceneTaskRunner:
                         reflections_database=self._memory_database, output_directory=output_directory,
                     )
                     if task["status"] == "completed" and plane is not None and plane.scene_memory is not None:
-                        control.raise_if_cancelled()
+                        execution_control.raise_if_cancelled()
                         plane.scene_memory.on_call = lambda call: session.auxiliary_model_completed(
                             call, model=plane.provider.model_name, turn_id=task_id,
                         )
                         summary = plane.scene_memory.summarize(
-                            self._memory_database, task_id, check_cancelled=control.raise_if_cancelled,
+                            self._memory_database, task_id, check_cancelled=execution_control.raise_if_cancelled,
                         )
                         if summary.status == "failed":
                             warnings.append(f"Scene experience summary failed: {summary.error}")

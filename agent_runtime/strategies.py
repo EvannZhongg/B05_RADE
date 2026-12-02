@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from hashlib import sha256
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 from agent_core import Workspace
 from agent_core.atomic import atomic_write_bytes
@@ -63,8 +63,14 @@ class RunStrategies:
             ))
         return registry
 
-    def register(self, arguments: dict) -> dict:
-        Draft202012Validator(REGISTRATION_SCHEMA).validate(arguments)
+    def register(
+        self, arguments: dict, *, config_id: str | None = None,
+        parameters: dict[str, object] | None = None, seed: int | None = None,
+    ) -> dict:
+        try:
+            Draft202012Validator(REGISTRATION_SCHEMA).validate(arguments)
+        except ValidationError as error:
+            raise ValueError(error.message) from error
         strategy_id = arguments["strategy_id"]
         if any(strategy.strategy_id == strategy_id for strategy in self._builtins):
             raise ValueError(f"Cannot replace built-in strategy: {strategy_id}")
@@ -80,6 +86,8 @@ class RunStrategies:
         entry.setdefault("function", "solve")
         entries = {**self._entries, strategy_id: entry}
         registry = self._build_registry(entries)
+        if config_id is not None:
+            registry.resolve(strategy_id, config_id, parameters=parameters, seed=seed)
         atomic_write_bytes(self._files.resolve_path(snapshot_ref), code)
         atomic_write_bytes(self._manifest, json.dumps(entries, allow_nan=False).encode("utf-8"))
         self._entries, self.registry = entries, registry

@@ -1,6 +1,6 @@
 """Submit algorithm experiments and deliver evaluated results."""
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 from agent_core.tools import JSONValue, Tool, ToolDefinition, ToolExecutionContext
 
@@ -52,7 +52,10 @@ class ExperimentRunTool(Tool):
     def execute(self, arguments: dict[str, JSONValue], context: ToolExecutionContext) -> JSONValue:
         assert isinstance(context, SceneToolContext) and context.experiments is not None
         assert context.scene is not None and context.deadline is not None
-        Draft202012Validator(self.definition(context).parameters).validate(arguments)
+        try:
+            Draft202012Validator(self.definition(context).parameters).validate(arguments)
+        except ValidationError as error:
+            raise ValueError(error.message) from error
         strategy_id, config_id = arguments["strategy_id"], arguments["config_id"]
         registration = {key: value for key, value in arguments.items() if key in REGISTRATION_SCHEMA["properties"]}
         if "source_path" not in arguments and registration.keys() - {"strategy_id"}:

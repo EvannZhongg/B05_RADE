@@ -43,7 +43,9 @@ class ExperimentRunner:
         if registration is not None:
             if registration.get("strategy_id") != strategy_id:
                 raise ValueError("Registration strategy_id must match the experiment")
-            registered = self.strategies.register(registration)
+            registered = self.strategies.register(
+                registration, config_id=config_id, parameters=parameters, seed=seed,
+            )
         strategy, profile = self.strategies.registry.resolve(
             strategy_id, config_id, parameters=parameters, seed=seed,
         )

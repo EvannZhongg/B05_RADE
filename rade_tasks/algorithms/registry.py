@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from dataclasses import replace
 
-from jsonschema import Draft202012Validator, ValidationError
+from jsonschema import Draft202012Validator, SchemaError, ValidationError
 
 from .base import Strategy, StrategyProfile
 
@@ -21,7 +21,10 @@ class StrategyRegistry:
         strategy_id = strategy.strategy_id
         if not strategy_id or strategy_id in self._strategies:
             raise ValueError(f"Invalid or duplicate strategy_id: {strategy_id!r}")
-        Draft202012Validator.check_schema(strategy.parameter_schema)
+        try:
+            Draft202012Validator.check_schema(strategy.parameter_schema)
+        except SchemaError as error:
+            raise ValueError(error.message) from error
         if not strategy.profiles:
             raise ValueError("A strategy must declare at least one profile")
         for config_id, profile in strategy.profiles.items():
@@ -81,5 +84,7 @@ class StrategyRegistry:
         try:
             Draft202012Validator(strategy.parameter_schema).validate(profile.parameters)
             json.dumps(profile.parameters, allow_nan=False)
-        except (ValidationError, TypeError) as error:
+        except ValidationError as error:
+            raise ValueError(error.message) from error
+        except TypeError as error:
             raise ValueError(str(error)) from error

@@ -199,6 +199,66 @@ def test_single_tool_submission_registers_runs_and_preserves_earlier_code(run):
     assert jobs.get(second_id).details["baseline_experiment_id"] == first_id
 
 
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("overrides", [
+    {"config_id": "missing"}, {"parameters": {"task": 2}}, {"parameters": []},
+    {"parameters": {"unexpected": 1}}, {"parameters": {"task": float("nan")}},
+    {"seed": True}, {"seed": -1}, {"seed": 1.0},
+])
+def test_invalid_submission_profile_does_not_publish_registration(run, existing, overrides):
+    runner, scene, session, turn_id, jobs, files = run
+    if existing:
+        runner.strategies.register(registration())
+        files.resolve_path("solver.py").write_text(CODE.replace('parameters["task"]', '1'), encoding="utf-8")
+    original_registry = runner.strategies.registry
+    original_definitions = runner.strategies.discover()
+    original_files = {path: path.read_bytes() for path in files.path.parent.rglob("*") if path.is_file()}
+    with pytest.raises(ValueError):
+        runner.submit("authored", scene=scene, turn_id=turn_id, deadline=monotonic() + 30,
+                      registration=registration(), **{"config_id": "default", **overrides})
+    assert runner.strategies.registry is original_registry
+    assert runner.strategies.discover() == original_definitions
+    assert {path: path.read_bytes() for path in files.path.parent.rglob("*") if path.is_file()} == original_files
+    assert ExperimentRunner(BUILTIN_STRATEGIES, jobs, files).strategies.discover() == original_definitions
+    assert not session.jobs
+    assert jobs.drain_updates(turn_id) == ()
+
+
+@pytest.mark.parametrize("arguments", [
+    {}, {"strategy_id": "authored", "config_id": ""},
+    {"strategy_id": "authored", "config_id": "default", "seed": True},
+    {**registration(), "config_id": "default", "profiles": {}},
+    {"strategy_id": "authored", "config_id": "default", "source_path": "solver.py"},
+    {**registration(parameter_schema={"type": "unknown"}), "config_id": "default"},
+    {**registration(profiles={
+        "default": {"parameters": {"task": 5}, "seed": 42, "timeout_seconds": 10},
+    }), "config_id": "default"},
+])
+def test_submission_schema_errors_are_concise_value_errors(run, arguments):
+    runner, scene, session, _, jobs, files = run
+    context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene,
+                               deadline=monotonic() + 30)
+    tool = ExperimentRunTool()
+    with pytest.raises(ValueError) as caught:
+        tool.execute(arguments, context)
+    assert type(caught.value) is ValueError
+    assert "Failed validating" not in str(caught.value)
+    result = ToolSet((tool,), context).execute(ToolCall("invalid", "experiment_run", arguments))
+    assert result.error.type == "ValueError"
+    assert result.error.message == str(caught.value)
+    assert not session.jobs
+    assert not (files.path.parent / "strategies.json").exists()
+
+
+def test_registration_schema_errors_are_value_errors_for_direct_callers(run):
+    runner, _, _, _, _, files = run
+    with pytest.raises(ValueError, match="'source_path' is a required property") as caught:
+        runner.strategies.register({"strategy_id": "authored"})
+    assert type(caught.value) is ValueError
+    assert "Failed validating" not in str(caught.value)
+    assert not (files.path.parent / "strategies.json").exists()
+
+
 @pytest.mark.parametrize("fields", [
     {"description": "metadata without source"}, {"source_path": "solver.py"},
     {"profiles": {}}, {"baseline_experiment_id": "unknown"}, {"unexpected": True},

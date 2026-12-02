@@ -18,7 +18,7 @@ from agent_core.llm import LLMProvider
 from agent_core.hooks import HookRunner
 from agent_core.tools import ToolSet
 
-from .experiment_tools import ExperimentGetTool, ExperimentRunTool, StrategyListTool
+from .experiment_tools import ExperimentGetTool, ExperimentRunTool, StrategyListTool, StrategyRegisterTool
 from .knowledge_tools import KnowledgeExplainTool, KnowledgeQueryTool, ReflectionProposeTool
 from .memory_summarizer import MemorySummarizer
 from .scene_tool import QuerySceneTool, SceneToolContext
@@ -63,6 +63,7 @@ class ExecutionPlane:
                 *self.mcp.tool_names,
                 QuerySceneTool.name,
                 StrategyListTool.name,
+                StrategyRegisterTool.name,
                 ExperimentRunTool.name,
                 ExperimentGetTool.name,
                 KnowledgeQueryTool.name,

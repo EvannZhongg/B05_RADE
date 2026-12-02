@@ -1,0 +1,276 @@
+import json
+import tempfile
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
+from time import monotonic, sleep
+from unittest.mock import patch
+
+import pytest
+
+from agent_core import JobManager, LLMResponse, Session, ToolCall, Workspace
+from agent_core.atomic import atomic_write_bytes
+from agent_core.tools import ToolSet
+from agent_runtime.experiment_tools import StrategyRegisterTool
+from agent_runtime.experiments import ExperimentRunner
+from agent_runtime.scene_input import prepare_scene_input
+from agent_runtime.scene_tool import SceneToolContext
+from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
+from rade_tasks.algorithms.registry import StrategyRegistry
+from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
+
+
+CODE = '''from dataclasses import dataclass
+
+@dataclass
+class Choice:
+    task: int
+
+def solve(scene, parameters, *, seed):
+    print("solver diagnostic")
+    assert scene.P == ((0.8, 0.7), (1, 0))
+    assert scene.v == (10, 10)
+    assert seed == 42
+    return [Choice(parameters["task"]).task, 0]
+'''
+
+
+def registration(**overrides):
+    return {
+        "strategy_id": "authored", "source_path": "solver.py", "description": "Agent-authored solver",
+        "parameter_schema": {
+            "type": "object", "properties": {"task": {"type": "integer", "enum": [0, 1]}},
+            "required": ["task"], "additionalProperties": False,
+        },
+        "profiles": {"default": {"parameters": {"task": 0}, "seed": 42, "timeout_seconds": 10}},
+        **overrides,
+    }
+
+
+@pytest.fixture
+def run(tmp_path):
+    files_path = tmp_path / "run" / "files"
+    files_path.mkdir(parents=True)
+    files = Workspace(files_path)
+    files.resolve_path("solver.py").write_text(CODE, encoding="utf-8")
+    session = Session("run")
+    turn_id = session.begin_turn("scene")
+    source = tmp_path / "scene1_1.json"
+    source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
+    jobs = JobManager(session)
+    try:
+        runner = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files)
+        yield runner, prepare_scene_input(tmp_path, source.name, files), session, turn_id, jobs, files
+    finally:
+        jobs.close()
+
+
+def test_registry_registration_validates_profiles_and_owns_its_definitions():
+    registry = StrategyRegistry((), max_timeout_seconds=30)
+    strategy = deepcopy(BUILTIN_STRATEGIES[0])
+    registry.register(strategy)
+    strategy.profiles["default"].parameters["reverse_workers"] = True
+    resolved, _ = registry.resolve(strategy.strategy_id, "default")
+    assert resolved.profiles["default"].parameters == {}
+    resolved.parameter_schema.clear()
+    assert registry.discover()[0]["parameter_schema"]["type"] == "object"
+    with pytest.raises(ValueError, match="duplicate"):
+        registry.register(strategy)
+    invalid = replace(strategy, strategy_id="invalid", profiles={})
+    with pytest.raises(ValueError, match="at least one"):
+        registry.register(invalid)
+
+
+def test_source_edits_reregistration_and_restore_preserve_submitted_versions(run):
+    runner, scene, session, turn_id, jobs, files = run
+    first = runner.strategies.register(registration())
+    files.resolve_path("solver.py").write_text(CODE.replace('parameters["task"]', '1'), encoding="utf-8")
+    # Submitting after an edit still runs the registered snapshot.
+    old = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30)["experiment_id"]
+    second = runner.strategies.register(registration())
+    assert first["version"] != second["version"]
+    assert files.resolve_path(first["snapshot_ref"]).read_text(encoding="utf-8") == CODE
+    assert not any(strategy.strategy_id == "authored" for strategy in BUILTIN_STRATEGIES)
+    jobs.wait_for_turn(turn_id)
+    assert runner.get(old)["metrics"]["expected_value"] == 10
+    assert runner.get(old)["version"] == first["version"]
+    assert first["snapshot_ref"] in jobs.get(old).details["entrypoint"].replace("\\", "/")
+
+    restored = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files)
+    assert restored.strategies.discover() == runner.strategies.discover()
+    current = restored.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30)["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    assert restored.get(current)["metrics"]["expected_value"] == 17
+    assert restored.get(current)["version"] == second["version"]
+
+
+@pytest.mark.parametrize("change", [
+    {"source_path": "../other-run/solver.py"}, {"source_path": "missing.py"},
+    {"strategy_id": "marginal_greedy"}, {"parameter_schema": {"type": "unknown"}},
+    {"profiles": {}}, {"profiles": {"default": {"parameters": {"task": 5}, "seed": 0, "timeout_seconds": 10}}},
+    {"profiles": {"default": {"parameters": {}, "seed": True, "timeout_seconds": 10}}},
+    {"profiles": {"default": {"parameters": {"task": 0}, "seed": 0, "timeout_seconds": 0}}},
+    {"unexpected": "field"},
+])
+def test_bad_registration_returns_a_tool_error_without_changing_registration(run, change):
+    runner, _, session, _, _, files = run
+    original = runner.strategies.register(registration())
+    manifest = (files.path.parent / "strategies.json").read_bytes()
+    context = SceneToolContext(workspace=files, session=session, experiments=runner)
+    tools = ToolSet((StrategyRegisterTool(),), context)
+    result = tools.execute(ToolCall("register", "strategy_register", registration(**change)))
+    assert result.error is not None
+    assert (files.path.parent / "strategies.json").read_bytes() == manifest
+    assert runner.strategies.discover()[-1] == original
+
+
+def test_registration_does_not_execute_code_in_host_and_syntax_errors_do_not_publish(run):
+    runner, _, _, _, _, files = run
+    source = files.resolve_path("solver.py")
+    source.write_text("raise RuntimeError('only in worker')\n" + CODE, encoding="utf-8")
+    runner.strategies.register(registration())
+    source.write_text("def solve(:", encoding="utf-8")
+    with pytest.raises(SyntaxError):
+        runner.strategies.register(registration(strategy_id="broken"))
+    with pytest.raises(ValueError, match="Unknown strategy_id"):
+        runner.strategies.registry.resolve("broken", "default")
+
+
+def test_failed_manifest_write_does_not_publish_new_definition(run):
+    runner, _, _, _, jobs, files = run
+    original = runner.strategies.register(registration())
+    manifest = (files.path.parent / "strategies.json").read_bytes()
+    files.resolve_path("solver.py").write_text(CODE.replace('parameters["task"]', '1'), encoding="utf-8")
+    def write(path, data):
+        if path.name == "strategies.json":
+            raise OSError("manifest write failed")
+        atomic_write_bytes(path, data)
+
+    with patch("agent_runtime.strategies.atomic_write_bytes", side_effect=write):
+        with pytest.raises(OSError, match="manifest write failed"):
+            runner.strategies.register(registration())
+    assert runner.strategies.discover()[-1] == original
+    assert (files.path.parent / "strategies.json").read_bytes() == manifest
+    assert ExperimentRunner(BUILTIN_STRATEGIES, jobs, files).strategies.discover()[-1] == original
+
+
+def test_named_entrypoint_and_reregistered_profile_are_used_in_later_turn(run):
+    runner, scene, session, turn_id, jobs, files = run
+    files.resolve_path("solver.py").write_text(CODE.replace("def solve(", "def allocate("), encoding="utf-8")
+    original = runner.strategies.register(registration(function="allocate"))
+    updated = runner.strategies.register(registration(function="allocate", profiles={
+        "tuned": {"parameters": {"task": 1}, "seed": 42, "timeout_seconds": 10},
+    }))
+    assert original["version"] == updated["version"]
+    session.finish_turn("completed", turn_id)
+    next_turn = session.begin_turn("next scene")
+    experiment = runner.submit("authored", "tuned", scene, next_turn, deadline=monotonic() + 30)["experiment_id"]
+    jobs.wait_for_turn(next_turn)
+    assert runner.get(experiment)["parameters"] == {"task": 1}
+    assert runner.get(experiment)["metrics"]["expected_value"] == 17
+
+
+@pytest.mark.parametrize(("body", "status", "code"), [
+    ("return [True, 0]", "invalid", "invalid_allocation"),
+    ("raise RuntimeError('authored error')", "failed", "solver_failed"),
+    ("from time import sleep; sleep(60)", "timed_out", "solver_timeout"),
+])
+def test_authored_solvers_use_existing_validation_errors_and_timeouts(run, body, status, code):
+    runner, scene, _, turn_id, jobs, files = run
+    files.resolve_path("solver.py").write_text(f"def solve(scene, parameters, *, seed):\n    {body}\n", encoding="utf-8")
+    runner.strategies.register(registration(profiles={
+        "default": {"parameters": {"task": 0}, "seed": 42,
+                    "timeout_seconds": 1 if status == "timed_out" else 10},
+    }))
+    experiment = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30)["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    result = runner.get(experiment)
+    assert result["status"] == status, result
+    assert result["diagnostic"]["code"] == code
+    assert result["result_ref"] is None
+
+
+def test_authored_solver_cancellation_stops_existing_job(run):
+    runner, scene, _, turn_id, jobs, files = run
+    marker = files.path / "started"
+    files.resolve_path("solver.py").write_text(
+        f"from pathlib import Path\nfrom time import sleep\n"
+        f"def solve(scene, parameters, *, seed):\n    Path({str(marker)!r}).touch()\n    sleep(60)\n",
+        encoding="utf-8",
+    )
+    runner.strategies.register(registration())
+    experiment = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30)["experiment_id"]
+    deadline = monotonic() + 5
+    while not marker.exists() and monotonic() < deadline:
+        sleep(.01)
+    assert marker.exists()
+    jobs.cancel_and_discard(turn_id)
+    assert runner.get(experiment)["status"] == "cancelled"
+
+
+class TestAuthoredSolverBridge(BridgeTestCase):
+    def test_agent_writes_registers_tunes_exports_and_registration_stays_in_its_run(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bridge, stdout = self.make_bridge([], root)
+        message = open_session_message(root, agent_config={
+            "max_same_tool_calls": 5,
+            "output_reserve_tokens": 100,
+            "scratch_workspace_root": str(root / "scratch"),
+            "scene_task": {"baseline_strategy_id": "marginal_greedy"},
+            "memory": {"enabled": False},
+            "main_agent": {"tools": {"write_file": True}},
+        })
+        bridge.open_session(message)
+        (root / "input" / "scene1_1.json").write_text(
+            '{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8",
+        )
+        plane = bridge.host.planes.ensure(bridge.host.sessions)
+        steps = [
+            ToolCall("write", "write_file", {"path": "solver.py", "content": CODE}),
+            ToolCall("register", "strategy_register", registration()),
+            ToolCall("run", "experiment_run", {
+                "strategy_id": "authored", "config_id": "default", "parameters": {"task": 1}, "seed": 42,
+            }),
+        ]
+
+        def respond(request, *_):
+            assert "strategy_register" in {tool.name for tool in request.tools}
+            if steps:
+                return LLMResponse(content=None, tool_calls=(steps.pop(0),))
+            results = {
+                item.tool_call_id: json.loads(item.content)
+                for item in bridge.host.sessions.session.items if item.role == "tool"
+            }
+            assert all(result["ok"] for result in results.values()), results
+            if "get" not in results:
+                plane.jobs.wait_for_turn(bridge.host.sessions.session.current_turn_id)
+                return LLMResponse(content=None, tool_calls=(ToolCall("get", "experiment_get", {
+                    "experiment_id": results["run"]["output"]["experiment_id"],
+                }),))
+            assert results["get"]["output"]["metrics"]["expected_value"] == 17
+            return LLMResponse(content="Solver evaluated")
+
+        with (
+            patch.object(plane.provider, "count_input_tokens", return_value=1),
+            patch.object(plane.provider, "stream_cancellable", side_effect=respond),
+        ):
+            bridge.run_scene_task({"turn_id": "scene", "scene_input": "scene1_1.json", "mode": "rethink"})
+        terminal = emitted(stdout)[-1]
+        assert terminal["type"] == "scene_task_completed", terminal
+        assert terminal["task"]["expected_value"] == 17
+        assert json.loads(Path(terminal["task"]["output_path"]).read_text(encoding="utf-8")) == {"allocation": [1, 0]}
+
+        # A forced Runtime assembly reloads this run's registration, including parameter defaults.
+        rebuilt = bridge.host.planes.ensure(bridge.host.sessions, force=True)
+        strategy, profile = rebuilt.tool_context.experiments.strategies.registry.resolve("authored", "default")
+        assert profile.parameters == {"task": 0} and profile.seed == 42
+        assert Path(strategy.entrypoint.rsplit(":", 1)[0]).is_file()
+        other_bridge, _ = self.make_bridge([], root)
+        other_bridge.open_session(message)
+        other_plane = other_bridge.host.planes.ensure(other_bridge.host.sessions)
+        assert other_plane.files != rebuilt.files
+        assert "authored" not in {
+            item["strategy_id"] for item in other_plane.tool_context.experiments.strategies.discover()
+        }
+        with pytest.raises(ValueError, match="Unknown strategy_id"):
+            other_plane.tool_context.experiments.strategies.registry.resolve("authored", "default")

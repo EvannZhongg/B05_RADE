@@ -227,11 +227,12 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 
 ## 算法实验
 
-策略实现在 `rade_tasks/algorithms/implementations/`，通过 `rade_tasks/algorithms/registry.py` 的 `BUILTIN_STRATEGIES` 注册。每种策略声明版本、参数 JSON Schema 和 `module:function` 入口。每个配置声明参数值、随机种子和独立进程的超时秒数。入口实现 `algorithms/base.py` 中的 `Solver`，接收不可变的 `SceneSnapshot`，按原始 `P` 的行顺序返回分配，每行填原始任务列的零基索引或 `None`。外部程序可以由遵循同一签名的适配器接入。
+`rade_tasks/algorithms/registry.py` 的 `StrategyRegistry.register` 是统一注册接口，校验策略的参数 JSON Schema、配置参数、种子及超时，不加载或执行求解代码。内置策略声明集中在 `rade_tasks/algorithms/builtin.py`，实现在 `implementations/`。Runtime 的 `strategies.py` 把这些声明与当前 run 的动态注册装配到同一个注册表，不使用进程级可变注册对象。每种策略声明版本、参数 Schema 和 `module:function` 或绝对 Python 文件路径加 `:function` 的入口。每个配置声明参数值、随机种子和独立进程的超时秒数。入口实现 `algorithms/base.py` 中的 `Solver`，接收不可变的 `SceneSnapshot`，按原始 `P` 的行顺序返回分配，每行填原始任务列的零基索引或 `None`。外部程序可以由遵循同一签名的 Python 适配器接入。
 
 默认基线使用 `multi_round_hungarian/default`：逐轮按当前边际收益执行最大权匹配，声明 30 秒求解上限。`hungarian_local_search` 从相同匹配解出发，执行单元改派、两单元任务交换和随机扰动重启，提供 `fast`（2 秒搜索预算、最多 4 次重启）与 `thorough`（30 秒搜索预算、最多 32 次重启）。随机种子控制重启，每次采纳前复算目标值，最终结果不低于匹配种子。策略、邻域和预算细节见 [算法说明](../rade_tasks/algorithms/README.md)。每个实验启动时，以配置声明的进程超时和任务剩余时间中的较小值限制求解进程，排队时间也消耗任务预算。
 
 - `strategy_list` 返回已注册策略的参数范围和通过校验的配置。
+- `strategy_register` 接收 `strategy_id`、当前 run 的 `files/` 内相对路径 `source_path`、`description`、`parameter_schema`、按 `config_id` 命名的 `profiles`，以及可选的函数名 `function`（默认 `solve`）。每个 profile 必须声明 `parameters`、`seed`、`timeout_seconds`。源文件必须是可独立加载的 Python 文件；注册仅检查语法，不在宿主进程执行代码。代码按 SHA-256 版本保存到 `files/strategies/<version>/solver.py`，注册清单原子保存到 run 根部的 `strategies.json`。返回值中的 `snapshot_ref` 可交给 `read_file`。同 ID 再次注册会更新本 run 后续实验使用的定义，不允许替换内置 ID。源文件编辑后须重新注册才会生效；已提交实验继续使用提交时的代码快照、参数及种子。Runtime 重建或恢复同一 run 时读取该清单，其他 run 不会发现或自动注册这些算法，旧快照保留用于审计。
 - `experiment_run` 在场景 Turn 内接受 `strategy_id` 和 `config_id`，可选 `parameters` 和 `seed`。参数逐字段覆盖 profile 默认值，再用注册策略的 `parameter_schema` 校验；未提供的参数和种子沿用 profile 值。覆盖不改变 profile 的进程超时，也不修改注册表。提交后台 Job 后立即返回 `experiment_id`、状态和当前耗时。Runtime 在独立进程内运行策略，独立评估器用原始 `P` 和 `v` 校验分配并复算期望处理价值。
 - `experiment_get` 查询本次运行的实际参数、种子和实验记录。成功的 `metrics` 包含总价值、已分配/空闲单元数、覆盖任务数和贡献最低的 5 个正价值任务。带上 `baseline_experiment_id` 可比较同一输入快照的总价值和所有逐任务贡献差异。失败的 `diagnostic` 为含 `code`、`message` 和具体详情的对象。求解产物写入 `files/experiments/<id>/allocation.json`。成功结果的 `result_ref` 相对于 `files/`，可直接传给 `read_file`。实验状态、实际配置和任务级指标随 Session Journal 保存。
 
@@ -251,6 +252,44 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 非法分配的 `diagnostic.errors` 一次性列出所有非法行、缺失行或多余行，索引从零开始，不返回部分得分。超时的 `diagnostic` 包含 `profile_timeout_seconds`、`budget_remaining_seconds` 和 `timed_out_by="profile" | "budget"`。剩余预算记录的是实际准备启动求解进程时的值（已扣除排队等耗时），不是查询时的剩余时间；预算已耗尽时记为零，两项上限相等时归为 `budget`。`solver_elapsed_seconds` 继续记录求解进程执行链路的耗时。
 
 `reflection_propose` 依据实际参数与种子区分有效配置，因此支持同一 profile 的调参对照。查询知识后，下一次 `experiment_run` 应同时传递所选配置的实际 `parameters` 和 `seed`，以复测同一调整。
+
+例如，先用 `write_file` 写入 `solver.py`：
+
+```python
+def solve(scene, parameters, *, seed):
+    order = sorted(range(len(scene.P)), reverse=parameters["reverse_workers"])
+    allocation = [None] * len(scene.P)
+    remaining = [1.0] * len(scene.v)
+    for worker in order:
+        gains = [value * scene.P[worker][task] * remaining[task]
+                 for task, value in enumerate(scene.v)]
+        task = max(range(len(gains)), key=gains.__getitem__)
+        if gains[task] > 0:
+            allocation[worker] = task
+            remaining[task] *= 1 - scene.P[worker][task]
+    return allocation
+```
+
+调用 `strategy_register`：
+
+```json
+{
+  "strategy_id": "my_greedy",
+  "source_path": "solver.py",
+  "description": "按可调整的处理单元顺序进行边际收益分配",
+  "parameter_schema": {
+    "type": "object",
+    "properties": {"reverse_workers": {"type": "boolean"}},
+    "required": ["reverse_workers"],
+    "additionalProperties": false
+  },
+  "profiles": {
+    "default": {"parameters": {"reverse_workers": false}, "seed": 0, "timeout_seconds": 30}
+  }
+}
+```
+
+再调用 `experiment_run`，例如 `{"strategy_id":"my_greedy","config_id":"default","parameters":{"reverse_workers":true},"seed":42}`。动态求解器复用现有后台 Job、任务预算、取消、结果校验、评分和最终导出链路。只写代码或完成注册不会产生可采纳结果。
 
 ## 模块索引
 

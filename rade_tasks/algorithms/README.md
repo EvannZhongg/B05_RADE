@@ -27,6 +27,13 @@ solve(scene, parameters, *, seed) -> list[int | None]
 
 ## 注册策略
 
+`registry.py` 的 `StrategyRegistry.register` 负责统一校验和注册，内置声明在 `builtin.py`。
+Agent 可先用 `write_file` 或 `shell` 编写独立 Python 求解器，再用 `strategy_register`
+在当前 run 注册并持久化代码快照、参数 Schema 和配置。动态求解器与内置策略使用
+相同的 `Solver` 签名和实验执行链路，支持参数覆盖及代码修改后重新注册。
+注册随同一 run 恢复，不会自动成为其他 run 的策略；完整示例见
+[Runtime 算法实验](../../agent_runtime/README.md#算法实验)。
+
 | strategy_id | 决策方式 | 配置与进程超时上限 |
 |---|---|---:|
 | `marginal_greedy` | 按行顺序逐个选择最大正边际收益任务 | `default` / `reverse`：30 秒 |
@@ -160,7 +167,7 @@ from importlib import import_module
 from pathlib import Path
 from time import perf_counter
 
-from rade_tasks.algorithms.registry import BUILTIN_STRATEGIES
+from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
 from rade_tasks.evaluation import evaluate
 from rade_tasks.scene import SceneState
 

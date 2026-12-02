@@ -17,7 +17,8 @@ from agent_runtime.experiments import ExperimentRunner
 from agent_runtime.scene_input import prepare_scene_input
 from rade_tasks.algorithms.base import Strategy, StrategyProfile
 from rade_tasks.algorithms.implementations.marginal_greedy import solve
-from rade_tasks.algorithms.registry import BUILTIN_STRATEGIES, StrategyRegistry
+from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
+from rade_tasks.algorithms.registry import StrategyRegistry
 from rade_tasks.knowledge import KnowledgeService, ReflectionProposal, ReflectionSource
 from rade_tasks.results import select_result
 from rade_tasks.scene import SceneState
@@ -56,7 +57,7 @@ def strategy(tmp_path, monkeypatch):
         },
         profiles={
             mode: StrategyProfile({"mode": mode}, seed=42, timeout_seconds=1 if mode == "timeout" else 10)
-            for mode in ("baseline", "candidate", "invalid", "timeout", "cancel", "error", "bad_profile")
+            for mode in ("baseline", "candidate", "invalid", "timeout", "cancel", "error")
         },
     )
 
@@ -109,7 +110,7 @@ def test_invalid_results_and_process_errors_are_recorded(experiment_run, mode, s
 
 def test_discovery_and_submission_validate_profiles(experiment_run):
     runner, scene, turn_id, jobs, _, deadline = experiment_run
-    strategy, = runner.registry.discover()
+    strategy, = runner.strategies.registry.discover()
     assert strategy["version"] == "1.2.3"
     assert "enum" in strategy["parameter_schema"]["properties"]["mode"]
     assert {config["config_id"] for config in strategy["configs"]} == {
@@ -118,7 +119,6 @@ def test_discovery_and_submission_validate_profiles(experiment_run):
     for strategy_id, config_id, error in (
         ("missing", "baseline", "Unknown strategy_id"),
         ("fixture", "missing", "Unknown config_id"),
-        ("fixture", "bad_profile", "Invalid profile"),
     ):
         with pytest.raises(ValueError, match=error):
             runner.submit(strategy_id, config_id, scene, turn_id, deadline=deadline)
@@ -215,7 +215,7 @@ def test_marginal_greedy_accounts_for_previous_assignments_and_breaks_ties_by_ta
 def test_builtin_baseline_is_discoverable_and_runs_in_the_worker(experiment_run):
     _, scene, turn_id, jobs, files, deadline = experiment_run
     runner = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files)
-    strategy = next(item for item in runner.registry.discover()
+    strategy = next(item for item in runner.strategies.registry.discover()
                     if item["strategy_id"] == SceneTaskConfig().baseline_strategy_id)
     assert strategy["strategy_id"] == "multi_round_hungarian"
     profile = strategy["configs"][0]

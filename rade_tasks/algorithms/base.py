@@ -28,6 +28,6 @@ class Strategy:
     strategy_id: str
     version: str
     description: str
-    entrypoint: str  # An installed module and Solver function, as module:function.
+    entrypoint: str  # Installed module or absolute Python file, followed by :function.
     parameter_schema: dict[str, object]
     profiles: dict[str, StrategyProfile]

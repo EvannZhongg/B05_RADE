@@ -20,7 +20,7 @@ from agent_core.llm import LLMProvider
 from agent_core.tools import ROLE_TOOL_NAMES
 from agent_core.hooks import HookRunner
 from agent_core.execution.process import CancellationSignal
-from rade_tasks.algorithms.registry import BUILTIN_STRATEGIES
+from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
 
 from .config import (
     ModelConfig,
@@ -31,7 +31,7 @@ from .config import (
 )
 from .execution_plane import ExecutionPlane
 from .experiments import ExperimentRunner
-from .experiment_tools import ExperimentGetTool, ExperimentRunTool, StrategyListTool
+from .experiment_tools import ExperimentGetTool, ExperimentRunTool, StrategyListTool, StrategyRegisterTool
 from .instructions import load_runtime_instructions
 from .knowledge_tools import KnowledgeExplainTool, KnowledgeQueryTool, ReflectionProposeTool
 from .memory_summarizer import MemorySummarizer
@@ -117,7 +117,7 @@ class ExecutionPlaneManager:
             catalog = builtin_catalog()
             catalog = catalog.extend((
                 *mcp.wait_ready(cancellation), QuerySceneTool(),
-                StrategyListTool(), ExperimentRunTool(), ExperimentGetTool(),
+                StrategyListTool(), StrategyRegisterTool(), ExperimentRunTool(), ExperimentGetTool(),
                 KnowledgeQueryTool(), ReflectionProposeTool(), KnowledgeExplainTool(),
             ))
             role_tools = {}

@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from agent_core import AgentCancelled, JobManager, Session, TokenUsage, TurnControl, Workspace, runtime_error_info
 from agent_core.atomic import atomic_write_bytes
-from rade_tasks.algorithms.registry import BUILTIN_STRATEGIES
+from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
 from rade_tasks.knowledge import KnowledgeService
 from rade_tasks.memory.migrations import initialize_database
 from rade_tasks.results import select_result

@@ -11,20 +11,20 @@ from uuid import uuid4
 
 from agent_core import HostCommandExecutor, JobCancelled, JobContext, JobManager, JobResult, Workspace
 from agent_core.atomic import atomic_write_bytes
-from agent_core.execution.process import MAX_COMMAND_TIMEOUT_SECONDS, CommandCancelled
+from agent_core.execution.process import CommandCancelled
 from agent_core.tools import JSONValue
 from rade_tasks.algorithms.base import Strategy, StrategyProfile
-from rade_tasks.algorithms.registry import StrategyRegistry
 from rade_tasks.execution import StrategyTimeout, execute_strategy
 from rade_tasks.experiments import ExperimentRecord, query_experiment
 from rade_tasks.scene import SceneSnapshot
 
 from .scene_input import SceneInput
+from .strategies import RunStrategies
 
 
 class ExperimentRunner:
     def __init__(self, strategies: tuple[Strategy, ...], jobs: JobManager, files: Workspace) -> None:
-        self.registry = StrategyRegistry(strategies, max_timeout_seconds=MAX_COMMAND_TIMEOUT_SECONDS)
+        self.strategies = RunStrategies(strategies, files)
         self._jobs = jobs
         self._files = files
 
@@ -32,7 +32,9 @@ class ExperimentRunner:
         self, strategy_id: str, config_id: str, scene: SceneInput, turn_id: str, *, deadline: float,
         parameters: dict[str, object] | None = None, seed: int | None = None,
     ) -> dict[str, JSONValue]:
-        strategy, profile = self.registry.resolve(strategy_id, config_id, parameters=parameters, seed=seed)
+        strategy, profile = self.strategies.registry.resolve(
+            strategy_id, config_id, parameters=parameters, seed=seed,
+        )
         snapshot = scene.state.snapshot
         result_ref = f"experiments/{uuid4().hex}/allocation.json"
         handle = self._jobs.submit(
@@ -42,6 +44,7 @@ class ExperimentRunner:
                 "strategy_id": strategy_id,
                 "config_id": config_id,
                 "version": strategy.version,
+                "entrypoint": strategy.entrypoint,
                 "parameters": json.dumps(profile.parameters, allow_nan=False),
                 "seed": str(profile.seed),
                 "timeout_seconds": str(profile.timeout_seconds),

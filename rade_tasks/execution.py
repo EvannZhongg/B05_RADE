@@ -6,6 +6,8 @@ from collections.abc import Callable
 from contextlib import redirect_stdout
 from dataclasses import dataclass
 from importlib import import_module
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 from time import monotonic
 from typing import Literal
 
@@ -80,12 +82,21 @@ def execute_strategy(
 
 
 def main() -> None:
-    module, function = sys.argv[1].split(":")
+    module, function = sys.argv[1].rsplit(":", 1)
     request = json.load(sys.stdin.buffer)
     scene = SceneSnapshot(tuple(tuple(row) for row in request["P"]), tuple(request["v"]))
     try:
         with redirect_stdout(sys.stderr):
-            solve: Solver = getattr(import_module(module), function)
+            if Path(module).is_absolute():
+                spec = spec_from_file_location("_rade_run_solver", module)
+                if spec is None or spec.loader is None:
+                    raise ValueError(f"Cannot load solver file: {module}")
+                loaded = module_from_spec(spec)
+                sys.modules[spec.name] = loaded
+                spec.loader.exec_module(loaded)
+            else:
+                loaded = import_module(module)
+            solve: Solver = getattr(loaded, function)
             allocation = solve(scene, request["parameters"], seed=request["seed"])
         result = json.dumps(allocation, allow_nan=False)
     except Exception as error:

@@ -3,6 +3,7 @@
 from agent_core.tools import JSONValue, Tool, ToolDefinition, ToolExecutionContext
 
 from .scene_tool import SceneToolContext
+from .strategies import REGISTRATION_SCHEMA
 
 
 class StrategyListTool(Tool):
@@ -23,7 +24,35 @@ class StrategyListTool(Tool):
         assert isinstance(context, SceneToolContext) and context.experiments is not None
         if arguments:
             raise ValueError("strategy_list takes no arguments")
-        return {"strategies": context.experiments.registry.discover()}
+        return {"strategies": context.experiments.strategies.discover()}
+
+
+class StrategyRegisterTool(Tool):
+    name = "strategy_register"
+
+    def available(self, context: ToolExecutionContext) -> bool:
+        return isinstance(context, SceneToolContext) and context.experiments is not None
+
+    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.name,
+            description=(
+                "Register a Python solver written with write_file or shell in this run's files directory. "
+                "source_path is relative to that directory. The standalone file must define "
+                "solve(scene, parameters, *, seed) (or the named function), returning one zero-based task "
+                "index or None per original row of scene.P; scene.v contains task values. "
+                "Declare parameter_schema as JSON Schema and profiles keyed by config_id, each containing "
+                "parameters, seed and timeout_seconds. Registration snapshots the code, assigns its SHA-256 "
+                "as version, and persists only in this run. Use experiment_run to execute and tune parameters. "
+                "After editing code, register the same strategy_id again to replace its current definition; "
+                "already submitted experiments retain their snapshots. Built-in IDs cannot be replaced."
+            ),
+            parameters=REGISTRATION_SCHEMA,
+        )
+
+    def execute(self, arguments: dict[str, JSONValue], context: ToolExecutionContext) -> JSONValue:
+        assert isinstance(context, SceneToolContext) and context.experiments is not None
+        return context.experiments.strategies.register(arguments)
 
 
 class ExperimentRunTool(Tool):

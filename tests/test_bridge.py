@@ -2644,7 +2644,7 @@ class SubagentRoleStartTest(BridgeTestCase):
 
         self.assertEqual(
             [definition.name for definition in plane.agent._tools.definitions],
-            ["update_plan", "strategy_list", "experiment_get"],
+            ["update_plan", "strategy_list", "strategy_register", "experiment_get"],
         )
 
     def test_runtime_tools_are_registered_only_for_the_main_agent(self) -> None:

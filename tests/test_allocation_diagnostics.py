@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from rade_tasks.algorithms.registry import BUILTIN_STRATEGIES
+from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
 from rade_tasks.evaluation import AllocationValidationError, evaluate
 from rade_tasks.execution import execute_strategy
 from rade_tasks.experiments import ExperimentRecord, query_experiment

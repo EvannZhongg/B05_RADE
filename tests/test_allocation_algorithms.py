@@ -18,7 +18,8 @@ from rade_tasks.algorithms.implementations.multi_round_min_cost_flow import (
     maximum_weight_matching as flow_matching,
     solve as min_cost_flow,
 )
-from rade_tasks.algorithms.registry import BUILTIN_STRATEGIES, StrategyRegistry
+from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
+from rade_tasks.algorithms.registry import StrategyRegistry
 from rade_tasks.evaluation import evaluate
 from rade_tasks.execution import execute_strategy
 from rade_tasks.scene import SceneSnapshot, SceneState

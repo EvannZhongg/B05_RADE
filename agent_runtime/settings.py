@@ -241,6 +241,7 @@ class SettingsStore:
                 "memory": {
                     "enabled": scene_config.memory_enabled,
                     "max_input_tokens": scene_config.memory_max_input_tokens,
+                    "max_generation_tokens": scene_config.memory_max_generation_tokens,
                 },
                 "subagent_roles": {
                     name: {

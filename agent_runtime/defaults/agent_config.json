@@ -46,7 +46,8 @@
   },
   "memory": {
     "enabled": true,
-    "max_input_tokens": 16384
+    "max_input_tokens": 16384,
+    "max_generation_tokens": null
   },
   "mcp": {
     "enabled": true,

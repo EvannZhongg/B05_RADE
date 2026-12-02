@@ -239,7 +239,11 @@ class ExecutionPlaneManager:
             )
             scene_config = load_scene_task_config(self._agent_config_path)
             if scene_config.memory_enabled:
-                plane.scene_memory = MemorySummarizer(main_provider, max_input_tokens=scene_config.memory_max_input_tokens)
+                plane.scene_memory = MemorySummarizer(
+                    main_provider, max_input_tokens=scene_config.memory_max_input_tokens,
+                    max_generation_tokens=scene_config.memory_max_generation_tokens,
+                    output_reserve_tokens=agent_config.output_reserve_tokens,
+                )
             plane.agent = agent
             plane.tool_context = context
             plane.context_window = agent.context_window()

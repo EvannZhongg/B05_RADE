@@ -1755,6 +1755,23 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual(len(compression), 1)
         self.assertEqual(compression[0].payload["usage"], records[0]["usage"])
 
+    def test_scene_summary_output_limit_is_independent_and_reloaded(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bridge, _ = self.make_bridge([], root)
+        bridge.open_session(open_session_message(root))
+        config_path = root / "agent_config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["max_generation_tokens"] = 123
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        plane = bridge.host.planes.ensure(bridge.host.sessions)
+        self.assertIsNone(plane.scene_memory.max_generation_tokens)
+        self.assertEqual(plane.scene_memory.output_reserve_tokens, plane.agent_config.output_reserve_tokens)
+        for limit in (512, None):
+            config["memory"] = {"max_generation_tokens": limit}
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            plane = bridge.host.planes.ensure(bridge.host.sessions)
+            self.assertEqual(plane.scene_memory.max_generation_tokens, limit)
+
     def test_subagent_compression_is_logged_in_own_session(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)

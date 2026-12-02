@@ -144,6 +144,8 @@ class OpenAIProviderTest(unittest.TestCase):
                 self.provider(api=api).stream(request, lambda _: None)
                 body = json.loads(requests[0].content)
                 self.assertEqual(body["text"]["format"] if api == "responses" else body["response_format"], {"type": "json_object"})
+                for parameter in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+                    self.assertNotIn(parameter, body)
 
     def test_unlisted_compatible_model_does_not_claim_schema_support(self):
         provider = OpenAIProvider(model="qwen3.8-27b", api="chat_completions", max_context_tokens=131072)

@@ -170,7 +170,7 @@ def test_model_input_filters_reasoning_paths_and_secrets(archive):
     request = provider.requests[0]
     assert result.status == "completed"
     assert request.tools == ()
-    assert request.max_generation_tokens == 4096
+    assert request.max_generation_tokens is None
     payload = request.messages[0].content
     assert "secret reasoning" not in payload and "provider_data" not in payload
     assert "private chain" not in payload
@@ -229,11 +229,12 @@ def test_long_trajectory_uses_bounded_domain_evidence_and_keeps_archive(archive)
                        "result_summary": {"valid": True, "metrics": {"expected_value": index}, "task_metrics": list(range(500))}})
         db.execute("UPDATE scene_runs SET selected_experiment_id = 'job-119' WHERE scene_run_id = 'run-a'")
     provider = FakeProvider('{"memories":[]}', context=12000)
-    result = MemorySummarizer(provider, max_input_tokens=3000).summarize(path, "run-a")
+    summarizer = MemorySummarizer(provider, max_input_tokens=3000)
+    result = summarizer.summarize(path, "run-a")
     assert result.status == "completed" and provider.calls == 1
     request = provider.requests[0]
     assert provider.count_input_tokens(request) <= 3000
-    assert provider.count_input_tokens(request) + request.max_generation_tokens < provider.max_context_tokens
+    assert provider.count_input_tokens(request) + summarizer.output_reserve_tokens < provider.max_context_tokens
     assert "job-119" in request.messages[0].content
     assert "FULL_SOURCE" not in request.messages[0].content and "DUPLICATED_RESULT" not in request.messages[0].content
     assert "task_metrics" not in request.messages[0].content
@@ -277,6 +278,25 @@ def test_provider_output_limit_is_respected(archive):
     provider = FakeProvider('{"memories":[]}', output=300)
     assert MemorySummarizer(provider, max_generation_tokens=2048).summarize(path, "run-a").status == "completed"
     assert provider.requests[0].max_generation_tokens == 300
+
+
+@pytest.mark.parametrize("provider_limit", [None, 4096, 65536])
+def test_null_output_limit_does_not_set_a_request_cap(archive, provider_limit):
+    path, _ = archive
+    provider = FakeProvider('{"memories":[]}', output=provider_limit)
+    result = MemorySummarizer(provider, max_generation_tokens=None).summarize(path, "run-a")
+    assert result.status == "completed"
+    assert provider.requests[0].max_generation_tokens is None
+
+
+def test_configured_output_limit_is_not_clamped_to_8192_or_context_fraction(archive):
+    path, _ = archive
+    provider = FakeProvider('{"memories":[]}', context=100000, output=65536)
+    result = MemorySummarizer(provider, max_generation_tokens=32768).summarize(path, "run-a")
+    assert result.status == "completed"
+    request = provider.requests[0]
+    assert request.max_generation_tokens == 32768
+    assert provider.count_input_tokens(request) + 32768 < provider.max_context_tokens
 
 
 def test_invalid_provider_output_limit_fails_before_model_call(archive):

@@ -55,6 +55,7 @@ class SettingsStoreTest(unittest.TestCase):
         self.assertEqual(snapshot["agent"]["memory"], {
             "enabled": True,
             "max_input_tokens": 16384,
+            "max_generation_tokens": None,
         })
 
     def test_scene_input_budget_is_saved_and_validated(self) -> None:
@@ -63,6 +64,17 @@ class SettingsStoreTest(unittest.TestCase):
         before = self.store.agent_path.read_bytes()
         with self.assertRaises(ValueError):
             self.store.save_agent({"memory": {"max_input_tokens": 0}})
+        self.assertEqual(self.store.agent_path.read_bytes(), before)
+
+    def test_scene_output_limit_can_be_set_and_cleared(self) -> None:
+        snapshot = self.store.save_agent({"memory": {"max_generation_tokens": 32768}})
+        self.assertEqual(snapshot["agent"]["memory"]["max_generation_tokens"], 32768)
+        snapshot = self.store.save_agent({"memory": {"max_generation_tokens": None}})
+        self.assertIsNone(snapshot["agent"]["memory"]["max_generation_tokens"])
+        self.assertIsNone(json.loads(self.store.agent_path.read_text(encoding="utf-8"))["memory"]["max_generation_tokens"])
+        before = self.store.agent_path.read_bytes()
+        with self.assertRaises(ValueError):
+            self.store.save_agent({"memory": {"max_generation_tokens": 0}})
         self.assertEqual(self.store.agent_path.read_bytes(), before)
 
     def test_snapshot_lists_rade_skills_and_enabled_plugin_skills(self) -> None:

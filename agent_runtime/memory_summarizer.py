@@ -2,12 +2,13 @@
 
 import json
 import re
+from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 from typing import Callable
 
 from agent_core.auxiliary import AuxiliaryCallTracker
-from agent_core.llm import AuxiliaryModelCall, LLMProvider, LLMRequest
+from agent_core.llm import AuxiliaryModelCall, LLMProvider, LLMRequest, with_generation_limit
 from agent_core.session import Message
 from rade_tasks.memory.database import encode_json as _json
 from rade_tasks.memory.evidence import summary_content
@@ -44,9 +45,12 @@ class MemorySummarizer:
     def __init__(self, provider: LLMProvider, *, prompt: str | None = None,
                  max_generation_tokens: int | None = None,
                  max_input_tokens: int = 16384,
+                 output_reserve_tokens: int = 8192,
                  on_call: Callable[[AuxiliaryModelCall], None] | None = None) -> None:
         if type(max_input_tokens) is not int or max_input_tokens < 1:
             raise ValueError("max_input_tokens must be a positive integer")
+        if type(output_reserve_tokens) is not int or output_reserve_tokens < 1:
+            raise ValueError("output_reserve_tokens must be a positive integer")
         if max_generation_tokens is not None and (
             type(max_generation_tokens) is not int or max_generation_tokens < 1
         ):
@@ -55,6 +59,7 @@ class MemorySummarizer:
         self.prompt = prompt if prompt is not None else files("rade_tasks.memory").joinpath("summarizer_prompt.md").read_text(encoding="utf-8")
         self.max_generation_tokens = max_generation_tokens
         self.max_input_tokens = max_input_tokens
+        self.output_reserve_tokens = output_reserve_tokens
         self.on_call = on_call
 
     def summarize(self, database: Path, scene_run_id: str, *,
@@ -65,19 +70,24 @@ class MemorySummarizer:
     def _generate(self, evidence: SceneEvidence, cancelled: Callable[[], None]) -> list[dict[str, object]]:
         with AuxiliaryCallTracker(self.on_call, task="memory", scope=str(evidence.scene_run["scene_run_id"])) as call:
             cancelled()
-            limit = min(self.max_generation_tokens or 8192, max(1, self.provider.max_context_tokens // 4))
-            if self.provider.max_output_tokens is not None:
-                limit = min(limit, self.provider.max_output_tokens)
-            if limit < 1:
-                raise SummaryError("provider output token limit is invalid")
-            input_budget = min(self.max_input_tokens, self.provider.max_context_tokens - limit - 1)
             selected = []
             prompt = self.prompt + "\nReturn one JSON object, for example {\"memories\": []}.\nJSON Schema:\n" + _json(SUMMARY_SCHEMA)
+            base_request = with_generation_limit(
+                LLMRequest(prompt, (), json_output=True,
+                           response_schema=SUMMARY_SCHEMA if self.provider.supports_response_schema else None),
+                self.provider, self.max_generation_tokens,
+            )
+            limit = base_request.max_generation_tokens
+            if limit is not None and limit < 1:
+                raise SummaryError("provider output token limit is invalid")
+            # Reserving context for generation does not impose a response length cap.
+            reserve = max(self.output_reserve_tokens, limit or 0)
+            input_budget = min(self.max_input_tokens, self.provider.max_context_tokens - reserve - 1)
 
             def request_for(items):
-                return LLMRequest(prompt, (Message("user", _json({"scene_run": _model_run(evidence.scene_run), "evidence": items})),),
-                                  max_generation_tokens=limit, json_output=True,
-                                  response_schema=SUMMARY_SCHEMA if self.provider.supports_response_schema else None)
+                return replace(base_request, messages=(Message("user", _json({
+                    "scene_run": _model_run(evidence.scene_run), "evidence": items,
+                })),))
 
             request = request_for(selected)
             if self.provider.count_input_tokens(request) > input_budget:

@@ -50,6 +50,7 @@ class SceneTaskConfig:
     baseline_config_id: str = "default"
     memory_enabled: bool = True
     memory_max_input_tokens: int = 16384
+    memory_max_generation_tokens: int | None = None
 
 
 def load_scene_task_config(path: Path) -> SceneTaskConfig:
@@ -76,7 +77,13 @@ def load_scene_task_config(path: Path) -> SceneTaskConfig:
     memory_max_input_tokens = memory.get("max_input_tokens", defaults.memory_max_input_tokens)
     if type(memory_max_input_tokens) is not int or memory_max_input_tokens < 1:
         raise ValueError("config field 'memory.max_input_tokens' must be a positive integer")
-    return SceneTaskConfig(budget, strategy_id, config_id, memory_enabled, memory_max_input_tokens)
+    memory_max_generation_tokens = memory.get("max_generation_tokens", defaults.memory_max_generation_tokens)
+    if memory_max_generation_tokens is not None and (
+        type(memory_max_generation_tokens) is not int or memory_max_generation_tokens < 1
+    ):
+        raise ValueError("config field 'memory.max_generation_tokens' must be a positive integer or null")
+    return SceneTaskConfig(budget, strategy_id, config_id, memory_enabled, memory_max_input_tokens,
+                           memory_max_generation_tokens)
 
 
 def default_config_directory() -> Path:

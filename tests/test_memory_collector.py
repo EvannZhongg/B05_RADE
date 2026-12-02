@@ -9,8 +9,9 @@ import pytest
 
 from agent_core import Session, Workspace
 from agent_runtime.scene_input import prepare_scene_input
-from rade_memory.collector import CollectionConflict, collect_scene_run
-from rade_memory.migrations import current_schema_version, initialize_database
+from agent_runtime.memory_collector import collect_scene_run
+from rade_tasks.memory.collector import CollectionConflict
+from rade_tasks.memory.migrations import current_schema_version, initialize_database
 from rade_tasks.knowledge import KnowledgeService
 from test_knowledge import comparison
 
@@ -177,7 +178,7 @@ def test_two_tasks_repeated_collection_keeps_counts_stable(tmp_path):
         collect_scene_run(path, session, second)
     assert len(_rows(path, "scene_runs")) == 2
     assert len(_rows(path, "interaction_events")) == 4
-    assert len(_rows(path, "raw_documents")) == 2
+    assert len(_rows(path, "raw_documents")) == 0
 
 
 def test_job_submission_rejects_conflicting_task_ids(tmp_path):
@@ -266,9 +267,9 @@ def test_experiment_submitted_completed_failed_and_allocation(tmp_path):
                          result_summary=None, progress=None, error="solver failed")
     collect_scene_run(path, session, task, files=files)
     docs = _rows(path, "raw_documents")
-    assert len(docs) == 5
+    assert len(docs) == 1
     assert any(doc["content"] == allocation.decode() for doc in docs)
-    assert any(json.loads(doc["content"]).get("error") == "solver failed" for doc in docs if doc["source_path"] is None)
+    assert any(json.loads(doc["payload_json"]).get("error") == "solver failed" for doc in _rows(path, "interaction_events"))
     assert _rows(path, "scene_runs")[0]["final_expected_value"] is None
 
 
@@ -311,7 +312,7 @@ def test_missing_reflection_table_is_not_created(tmp_path):
     collect_scene_run(path, session, _task(), reflections_database=path)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT name FROM sqlite_master WHERE name = 'reflections'").fetchone() is None
-    assert len(_rows(path, "raw_documents")) == 1
+    assert len(_rows(path, "raw_documents")) == 0
 
 
 def test_rejected_reflection_is_archived_without_promotion(tmp_path):
@@ -327,27 +328,70 @@ def test_rejected_reflection_is_archived_without_promotion(tmp_path):
     assert json.loads(doc["metadata_json"])["status"] == "rejected"
 
 
-def test_final_result_error_and_terminal_status(tmp_path):
+def _completed_sources(tmp_path):
     path = _db(tmp_path)
     session = Session(session_id="s")
     output = tmp_path / "output"
     result = output / "norethink" / "scene1_1.json"
     result.parent.mkdir(parents=True)
-    result.write_text('{"allocation":[0,1]}', encoding="utf-8")
+    scene, files, _ = _scene(tmp_path)
+    allocation = b'{"allocation":[0,1]}'
+    result.write_bytes(allocation)
+    files.resolve_path("allocation.json").write_bytes(allocation)
+    session.job_finished("e", "experiment", "completed", turn_id="task-1", elapsed_seconds=1,
+                         result_summary={"valid": True, "result_ref": "allocation.json",
+                                         "allocation_digest": sha256(allocation).hexdigest(),
+                                         "metrics": {"expected_value": 8}}, progress=None)
     finished = _task(status="completed", output_path=str(result), experiment_id="e",
-                     expected_value=42, baseline_experiment_id="e", baseline_expected_value=42)
+                     expected_value=8, scene_digest=scene.digest,
+                     baseline_experiment_id="e", baseline_expected_value=8)
     session.record_application_event("scene_task", _task().copy())
     session.record_application_event("scene_task", finished.copy())
-    collect_scene_run(path, session, finished, output_directory=output)
+    return path, session, finished, output, scene, files, result
+
+
+def test_final_result_error_and_terminal_status(tmp_path):
+    path, session, finished, output, scene, files, result = _completed_sources(tmp_path)
+    collect_scene_run(path, session, finished, output_directory=output, scene=scene, files=files)
     run = _rows(path, "scene_runs")[0]
     assert run["status"] == "completed" and run["finished_at"] is not None
-    assert run["selected_experiment_id"] == "e" and run["final_expected_value"] == 42
-    assert _rows(path, "raw_documents")[0]["content"] == result.read_text(encoding="utf-8")
+    assert run["selected_experiment_id"] == "e" and run["final_expected_value"] == 8
+    assert next(row["content"] for row in _rows(path, "raw_documents")
+                if row["document_type"] == "final_result") == result.read_text(encoding="utf-8")
     failed = _task("failed", status="failed", error={"type": "ValueError", "message": "bad"})
     session.record_application_event("scene_task", failed.copy())
     collect_scene_run(path, session, failed)
     assert any(row["document_type"] == "error" and json.loads(row["content"])["message"] == "bad"
                for row in _rows(path, "raw_documents"))
+
+
+@pytest.mark.parametrize("corruption", ["overwritten_output", "wrong_score", "foreign_experiment", "invalid_allocation"])
+def test_final_result_requires_this_runs_verified_allocation(tmp_path, corruption):
+    path, session, finished, output, scene, files, result = _completed_sources(tmp_path)
+    if corruption == "overwritten_output":
+        result.write_text('{"allocation":[1,0]}', encoding="utf-8")
+    elif corruption == "wrong_score":
+        finished["expected_value"] = 999
+    elif corruption == "foreign_experiment":
+        finished["experiment_id"] = "other-task-experiment"
+    else:
+        data = b'{"allocation":[999,0]}'
+        result.write_bytes(data)
+        files.resolve_path("allocation.json").write_bytes(data)
+        summary = session.journal[0].payload["result_summary"]
+        summary["allocation_digest"] = sha256(data).hexdigest()
+    with pytest.raises(ValueError):
+        collect_scene_run(path, session, finished, output_directory=output, scene=scene, files=files)
+    assert _rows(path, "scene_runs") == []
+    assert _rows(path, "interaction_events") == []
+    assert _rows(path, "raw_documents") == []
+
+
+def test_stale_running_snapshot_uses_terminal_for_result_documents(tmp_path):
+    path, session, finished, output, scene, files, result = _completed_sources(tmp_path)
+    collect_scene_run(path, session, _task(), output_directory=output, scene=scene, files=files)
+    assert _rows(path, "scene_runs")[0]["status"] == "completed"
+    assert any(row["document_type"] == "final_result" for row in _rows(path, "raw_documents"))
 
 
 def test_stale_running_snapshot_cannot_replace_terminal(tmp_path):

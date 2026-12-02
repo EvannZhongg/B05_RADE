@@ -110,6 +110,30 @@ class OpenAIProviderTest(unittest.TestCase):
         self.assertNotIn("tool_choice", body)
         self.assertNotIn("stream_options", body)
 
+    def test_response_schema_uses_each_native_api_format(self):
+        schema = {"type": "object", "properties": {"value": {"type": "string"}},
+                  "required": ["value"], "additionalProperties": False}
+        request = LLMRequest("Return JSON", (Message("user", "ping"),), response_schema=schema)
+        for api, events in (
+            ("responses", [response_event([output_message('{"value":"ok"}')])]),
+            ("chat_completions", [chat_chunk({"content": '{"value":"ok"}'}, finish="stop")]),
+        ):
+            with self.subTest(api=api), self.transport(events) as requests:
+                provider = self.provider(api=api)
+                result = provider.stream(request, lambda _: None)
+                self.assertEqual(result.content, '{"value":"ok"}')
+                body = json.loads(requests[0].content)
+                expected = {"name": "structured_response", "strict": True, "schema": schema}
+                if api == "responses":
+                    self.assertEqual(body["text"]["format"], {"type": "json_schema", **expected})
+                    self.assertNotIn("response_format", body)
+                else:
+                    self.assertEqual(body["response_format"], {"type": "json_schema", "json_schema": expected})
+                    self.assertNotIn("text", body)
+                self.assertGreater(provider.count_input_tokens(request), provider.count_input_tokens(
+                    LLMRequest("Return JSON", (Message("user", "ping"),)),
+                ))
+
     def test_streams_text_and_reasoning_but_uses_completed_content(self):
         events = [
             {"type": "response.reasoning_summary_text.delta", "delta": "Thinking"},

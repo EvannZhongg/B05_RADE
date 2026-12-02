@@ -36,13 +36,13 @@ RADE-bridge = "interfaces.bridge.__main__:main"
 RADE-server = "interfaces.application_host:main"
 
 [tool.setuptools.packages.find]
-include = ["agent_core*", "agent_runtime*", "interfaces*", "rade_tasks*", "rade_memory*"]
+include = ["agent_core*", "agent_runtime*", "interfaces*", "rade_tasks*"]
 # Without this, discovery walks every directory in the tree, so the
 # TypeScript sources and node_modules under interfaces/ become packages.
 namespaces = false
 
 [tool.setuptools.package-data]
-"rade_memory" = ["schema.sql", "summarizer_prompt.md"]
+"rade_tasks.memory" = ["schema.sql", "summarizer_prompt.md"]
 "agent_core.providers" = ["data/tokenizers/*"]
 "interfaces" = ["tui/dist/app.js"]
 "agent_runtime" = [

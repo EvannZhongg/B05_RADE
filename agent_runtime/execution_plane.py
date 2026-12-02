@@ -21,6 +21,7 @@ from agent_core.tools import ToolSet
 
 from .experiment_tools import ExperimentGetTool, ExperimentRunTool, StrategyListTool
 from .knowledge_tools import KnowledgeExplainTool, KnowledgeQueryTool, ReflectionProposeTool
+from .memory_summarizer import MemorySummarizer
 from .scene_tool import QuerySceneTool, SceneToolContext
 
 if TYPE_CHECKING:
@@ -48,6 +49,7 @@ class ExecutionPlane:
     hooks: HookRunner = field(default_factory=HookRunner)
     role_tools: dict[str, tuple[str, ...]] = field(default_factory=dict)
     memory: MemoryManager | None = None
+    scene_memory: MemorySummarizer | None = None
     agent: Agent | None = None
     tool_context: SceneToolContext | None = None
     jobs: JobManager | None = None
@@ -97,6 +99,7 @@ class ExecutionPlane:
         self.agent = None
         self.tool_context = None
         self.memory = None
+        self.scene_memory = None
         self.context_window = None
         try:
             if jobs is not None:

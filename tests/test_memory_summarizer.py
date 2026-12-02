@@ -5,14 +5,16 @@ import sqlite3
 from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
 from agent_core.llm import LLMProvider, LLMResponse
 from agent_core.tools import ToolCall
 from agent_core.turn_control import AgentCancelled
-from rade_memory import MemorySummarizer, SummaryError, load_scene_evidence
-from rade_memory.migrations import initialize_database
+from agent_runtime.memory_summarizer import MemorySummarizer
+from rade_tasks.memory.summaries import SummaryError, load_scene_evidence
+from rade_tasks.memory.migrations import initialize_database
 
 
 class FakeProvider(LLMProvider):
@@ -114,7 +116,7 @@ def _memory(source_type, source_id):
     return {"memory_type": "strategy_lesson", "title": "Observed strategy", "summary": "One run observed an improvement",
             "problem": "Sparse choices", "cause": None, "strategy": "Compare baseline and alternative",
             "outcome": "Observed value 10", "experience_rule": "When choices are sparse, test this strategy again",
-            "scenario_features": {"task_scale": "small"}, "applicable_conditions": {"candidate_density": "sparse"},
+            "scenario_features": {"task_scale": "small", "worker_capacity": "at_least_task_count", "candidate_density": "sparse"}, "applicable_conditions": {"conditions": ["sparse choices"]},
             "confidence": 0.6, "status": "candidate",
             "evidence": [{"source_type": source_type, "source_id": source_id, "description": "Observed result"}]}
 
@@ -150,7 +152,7 @@ def test_model_input_filters_reasoning_paths_and_secrets(archive):
     request = provider.requests[0]
     assert result.status == "completed"
     assert request.tools == ()
-    assert request.max_generation_tokens == 2048
+    assert request.max_generation_tokens is None
     payload = request.messages[0].content
     assert "secret reasoning" not in payload and "provider_data" not in payload
     assert "private chain" not in payload
@@ -166,8 +168,9 @@ def test_prompt_has_task_specific_and_evidence_constraints(archive):
     MemorySummarizer(provider).summarize(path, "run-a")
     prompt = provider.requests[0].system_prompt
     assert "RADE" in prompt and "任务分配" in prompt
-    assert "rejected" in prompt and "因果" in prompt and "证据" in prompt
-    assert "不能" in prompt and "candidate" in prompt
+    assert "证据" in prompt and "实验" in prompt
+    assert "candidate" in prompt
+    assert provider.requests[0].response_schema is not None
 
 
 @pytest.mark.parametrize("content", ["not json", "```json\n{\"memories\":[]}\n```", "", None])
@@ -199,21 +202,21 @@ def test_context_budget_fails_without_provider_call(archive):
 def test_provider_output_limit_is_respected(archive):
     path, _ = archive
     provider = FakeProvider('{"memories":[]}', output=300)
-    assert MemorySummarizer(provider).summarize(path, "run-a").status == "completed"
+    assert MemorySummarizer(provider, max_generation_tokens=2048).summarize(path, "run-a").status == "completed"
     assert provider.requests[0].max_generation_tokens == 300
 
 
 def test_invalid_provider_output_limit_fails_before_model_call(archive):
     path, _ = archive
     provider = FakeProvider('{"memories":[]}', output=0)
-    result = MemorySummarizer(provider).summarize(path, "run-a")
+    result = MemorySummarizer(provider, max_generation_tokens=2048).summarize(path, "run-a")
     assert result.status == "failed" and provider.calls == 0
 
 
-def test_more_than_five_memories_are_rejected(archive):
+def test_redundant_memories_from_one_run_are_rejected(archive):
     path, ids = archive
     memory = _memory("raw_document", ids["scene"])
-    provider = FakeProvider(json.dumps({"memories": [memory] * 6}))
+    provider = FakeProvider(json.dumps({"memories": [memory] * 2}))
     result = MemorySummarizer(provider).summarize(path, "run-a")
     assert result.status == "failed" and not _rows(path, "memories")
 
@@ -223,11 +226,13 @@ def test_cancellation_before_and_during_model_is_recorded(archive):
     provider = FakeProvider('{"memories":[]}')
     def cancel():
         raise AgentCancelled()
-    result = MemorySummarizer(provider).summarize(path, "run-a", check_cancelled=cancel)
-    assert result.status == "failed" and provider.calls == 0
+    with pytest.raises(AgentCancelled):
+        MemorySummarizer(provider).summarize(path, "run-a", check_cancelled=cancel)
+    assert _rows(path, "summary_runs")[0]["status"] == "failed" and provider.calls == 0
     provider.cancel_in_stream = True
-    result = MemorySummarizer(provider).summarize(path, "run-a")
-    assert result.status == "failed" and not _rows(path, "memories")
+    with pytest.raises(AgentCancelled):
+        MemorySummarizer(provider).summarize(path, "run-a")
+    assert _rows(path, "summary_runs")[0]["status"] == "failed" and not _rows(path, "memories")
 
 
 @pytest.mark.parametrize("change", [
@@ -310,7 +315,7 @@ def test_multiple_reflections_do_not_choose_arbitrary_source(archive):
 
 def test_failure_rolls_back_memory_version_and_links(archive, monkeypatch):
     path, ids = archive
-    import rade_memory.summarizer as module
+    import rade_tasks.memory.summaries as module
     original = module._write_memories
     def fail_after_write(db, run_id, memories):
         original(db, run_id, memories)
@@ -379,3 +384,66 @@ def test_optional_auxiliary_call_callback_records_success_and_failure(archive):
     provider.content = '{"memories":[]}'
     assert MemorySummarizer(provider, on_call=calls.append).summarize(path, "run-a").status == "completed"
     assert calls[1].status == "completed"
+
+
+@pytest.mark.parametrize("scene_path", sorted((Path(__file__).resolve().parents[1] / "docs" / "反思式决策赛题信息" / "赛题自测场景").glob("*.json")), ids=lambda p: p.stem)
+def test_contest_scenes_use_existing_statistics_within_context(archive, scene_path):
+    from rade_tasks.scene import SceneState
+
+    path, ids = archive
+    original = scene_path.read_text(encoding="utf-8")
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE raw_documents SET content = ?, content_hash = ? WHERE document_id = ?",
+                   (original, sha256(original.encode()).hexdigest(), ids["scene"]))
+    provider = FakeProvider('{"memories":[]}', context=32768)
+    result = MemorySummarizer(provider).summarize(path, "run-a")
+    assert result.status == "completed"
+    evidence = json.loads(provider.requests[0].messages[0].content)["evidence"]
+    item = next(item for item in evidence if item["source_id"] == ids["scene"])
+    assert item["content"] == {"scene_statistics": SceneState(original).summary()}
+    assert next(item.content for item in load_scene_evidence(path, "run-a").items
+                if item.source_id == ids["scene"]) == original
+
+
+@pytest.mark.parametrize("constant", [float("nan"), float("inf"), float("-inf")])
+def test_nested_non_json_numbers_are_rejected_during_validation(archive, constant):
+    path, ids = archive
+    memory = _memory("raw_document", ids["scene"])
+    memory["scenario_features"] = {"value": constant}
+    calls = []
+    result = MemorySummarizer(_provider(memory), on_call=calls.append).summarize(path, "run-a")
+    assert result.status == "failed" and not _rows(path, "memories")
+    assert calls[0].status == "invalid_response"
+
+
+def test_keyboard_interrupt_propagates_and_releases_summary_claim(archive):
+    path, _ = archive
+    provider = FakeProvider('{"memories":[]}')
+    provider.fail = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        MemorySummarizer(provider).summarize(path, "run-a")
+    assert _rows(path, "summary_runs")[0]["status"] == "failed"
+    provider.fail = None
+    assert MemorySummarizer(provider).summarize(path, "run-a").status == "completed"
+
+
+
+def test_real_session_collection_to_evidence_linked_summary(tmp_path):
+    from agent_runtime.memory_collector import collect_scene_run
+    from test_memory_collector import _completed_sources
+
+    path, session, task, output, scene, files, _ = _completed_sources(tmp_path)
+    collect_scene_run(path, session, task, output_directory=output, scene=scene, files=files)
+    evidence = load_scene_evidence(path, task["task_id"])
+    source_id = next(item.source_id for item in evidence.items if item.evidence_type == "final_result")
+    memory = _memory("raw_document", source_id)
+    provider = _provider(memory)
+    summarizer = MemorySummarizer(provider)
+    first = summarizer.summarize(path, task["task_id"])
+    assert first.status == "completed"
+    assert collect_scene_run(path, session, task, output_directory=output, scene=scene, files=files) == {
+        "events_inserted": 0, "documents_inserted": 0,
+    }
+    second = summarizer.summarize(path, task["task_id"])
+    assert second.memory_ids == first.memory_ids and provider.calls == 1
+    assert _rows(path, "knowledge_evidence")[0]["source_id"] == source_id

@@ -5,7 +5,6 @@ from pathlib import Path
 
 from agent_core import (
     AgentConfig,
-    MemoryConfig,
     ProviderRequestConfig,
     ToolConfig,
     load_agent_config,
@@ -147,37 +146,6 @@ class AgentConfigTest(unittest.TestCase):
 
         self.assertIsNone(config.max_generation_tokens)
 
-    def test_loads_memory_config(self) -> None:
-        config = self.load(
-            {
-                "memory": {
-                    "enabled": False,
-                    "max_tokens": 2400,
-                },
-                "main_agent": {"tools": ENABLED_TOOLS},
-            }
-        )
-
-        self.assertEqual(config.memory, MemoryConfig(enabled=False, max_tokens=2400))
-
-    def test_defaults_memory_config(self) -> None:
-        config = self.load({"main_agent": {"tools": ENABLED_TOOLS}})
-
-        self.assertEqual(config.memory, MemoryConfig())
-
-    def test_rejects_invalid_memory_config(self) -> None:
-        for memory in (
-            {"enabled": "yes"},
-            {"max_tokens": True},
-        ):
-            with self.subTest(memory=memory):
-                with self.assertRaises(ValueError):
-                    self.load(
-                        {
-                            "memory": memory,
-                            "main_agent": {"tools": ENABLED_TOOLS},
-                        }
-                    )
 
     def test_rejects_invalid_generation_limit(self) -> None:
         for value in (0, True, "100"):

@@ -35,7 +35,7 @@ interfaces → agent_runtime → agent_core
 
 | 模块 | 职责 |
 | --- | --- |
-| `config.py` | `AgentConfig` 及上下文、记忆、Provider、Skill、子 Agent 角色等配置结构与 `load_agent_config` |
+| `config.py` | `AgentConfig` 及上下文、Provider、Skill、子 Agent 角色等配置结构与 `load_agent_config` |
 | `workspace.py` | 现有文件工具使用的目录路径与包含校验 |
 | `path_utils.py` | 路径比较与包含判断 |
 | `atomic.py` | 文件原子写入 |
@@ -83,11 +83,11 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 - Shell 命令执行
 - Skill 读取和子 Agent 派发
 - 后台 Shell 与子 Agent Job 的查询和取消
-- 用户提问、计划更新与长期记忆写入
+- 用户提问与计划更新
 
-`update_plan`、`remember`、`job_control` 等 Tool 依赖注入的 Runtime 能力，不把应用决策复制到 Tool 内。`job_control` 只对父 Session 可见，用于查看和取消自己的 Job。
+`update_plan`、`job_control` 等 Tool 依赖注入的 Runtime 能力，不把应用决策复制到 Tool 内。`job_control` 只对父 Session 可见，用于查看和取消自己的 Job。
 
-`LLMRequest.response_schema` 是通用结构化响应契约。Provider 将它映射到各原生 API 的严格 JSON Schema 格式，并将 schema 计入输入估算；领域 schema 和业务有效性校验由调用方提供。子 Agent 仅在父上下文提供记忆能力时创建自己的记忆管理器。
+`LLMRequest.response_schema` 是通用结构化响应契约。Provider 将它映射到各原生 API 的严格 JSON Schema 格式，并将 schema 计入输入估算；领域 schema 和业务有效性校验由调用方提供。
 
 `search_files` 与 `list_directory` 默认 60 秒超时并响应取消。`search_files` 跳过符号链接、junction 以及常见依赖、缓存和构建目录；`list_directory` 可传 `timeout_seconds`，递归只进入真实目录，符号链接与 junction 只列出、不展开目标。
 
@@ -153,14 +153,12 @@ Core 只定义扩展机制，不决定扩展从哪个目录加载：
 
 相关模块为 `skills.py`、`mcp/` 和 `subagent.py`。
 
-## Memory 与 Job
-
-长期记忆按 Workspace 隔离。`MemoryManager` 在 Turn 开始时提供记忆上下文，收集候选更新，并在成功结束后通过 `MemoryReconciler` 合并到当前 Workspace；失败或取消时丢弃待提交更新。
+## Job
 
 `JobManager` 管理可取消的后台任务和状态事件，供子 Agent 等长任务使用。Job 快照（原始详情、耗时、progress、错误与结果摘要）随 Journal 持久化，Turn 恢复后仍可由 `job_control` 查询；已恢复的中断 Job 不能再取消。
 
 
-相关模块为 `memory.py`和 `jobs.py`。
+相关模块为 `jobs.py`。
 
 ## Workspace Instructions
 

@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agent_core import DirectorySkillSource, SkillLoader, SkillRegistry, SkillSource
-from agent_core.memory import MemoryStore
 from agent_core.path_utils import is_path_within
 from agent_core.providers import (
     OPENAI_APIS,
@@ -23,7 +22,6 @@ PROMPT_FILENAMES = (
     "Soul.md",
     "SubAgent.md",
     "Consolidator.md",
-    "RunMemory.md",
 )
 
 
@@ -43,7 +41,6 @@ class PromptTemplates:
     system: str
     subagent: str
     consolidator: str
-    run_memory: str
 
 
 @dataclass(frozen=True)
@@ -51,6 +48,7 @@ class SceneTaskConfig:
     budget_seconds: int = 600
     baseline_strategy_id: str = "multi_round_hungarian"
     baseline_config_id: str = "default"
+    memory_enabled: bool = True
 
 
 def load_scene_task_config(path: Path) -> SceneTaskConfig:
@@ -68,15 +66,17 @@ def load_scene_task_config(path: Path) -> SceneTaskConfig:
     for field, value in (("baseline_strategy_id", strategy_id), ("baseline_config_id", config_id)):
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"config field 'scene_task.{field}' must be a non-empty string")
-    return SceneTaskConfig(budget, strategy_id, config_id)
+    memory = data.get("memory", {})
+    if not isinstance(memory, dict):
+        raise ValueError("config field 'memory' must be an object")
+    memory_enabled = memory.get("enabled", defaults.memory_enabled)
+    if not isinstance(memory_enabled, bool):
+        raise ValueError("config field 'memory.enabled' must be a boolean")
+    return SceneTaskConfig(budget, strategy_id, config_id, memory_enabled)
 
 
 def default_config_directory() -> Path:
     return Path.cwd() / ".RADE"
-
-
-def memory_store(directory: Path) -> MemoryStore:
-    return MemoryStore(directory / "runs")
 
 
 def load_runtime_skills(directory: Path, plugins: "PluginManager") -> SkillRegistry:
@@ -167,9 +167,6 @@ def load_prompt_templates(directory: Path) -> PromptTemplates:
         subagent=(directory / "SubAgent.md").read_text(encoding="utf-8").strip(),
         consolidator=(
             (directory / "Consolidator.md").read_text(encoding="utf-8").strip()
-        ),
-        run_memory=(
-            (directory / "RunMemory.md").read_text(encoding="utf-8").strip()
         ),
     )
 

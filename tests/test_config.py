@@ -15,7 +15,7 @@ from agent_runtime.config import (
     load_config,
     load_model_options,
     load_prompt_templates,
-    memory_store,
+    load_scene_task_config,
 )
 from agent_runtime.plugins import PluginManager
 
@@ -68,13 +68,18 @@ class ConfigTest(unittest.TestCase):
                 Path("/project/.RADE"),
             )
 
-    def test_memory_paths_are_derived_in_one_place(self) -> None:
-        store = memory_store(Path("/config"))
 
-        self.assertEqual(
-            store.runs_directory,
-            Path("/config/runs").resolve(),
-        )
+    def test_scene_experience_switch_is_runtime_configuration(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "agent_config.json"
+            for document, enabled in (({}, True), ({"memory": {"enabled": False}}, False)):
+                path.write_text(json.dumps(document), encoding="utf-8")
+                self.assertEqual(load_scene_task_config(path).memory_enabled, enabled)
+            for memory in (False, {"enabled": "yes"}, {"enabled": 1}):
+                with self.subTest(memory=memory):
+                    path.write_text(json.dumps({"memory": memory}), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        load_scene_task_config(path)
 
     def test_initializes_packaged_default_configs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -91,7 +96,6 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "prompts" / "Soul.md",
                     config_directory / "prompts" / "SubAgent.md",
                     config_directory / "prompts" / "Consolidator.md",
-                    config_directory / "prompts" / "RunMemory.md",
                     config_directory / "skills" / "plugin-creator",
                     config_directory / "skills" / "skill-creator",
                 ),
@@ -142,7 +146,6 @@ class ConfigTest(unittest.TestCase):
             self.assertIn("maximizes expected completed task value", prompts.system)
             self.assertIn("{{role}}", prompts.subagent)
             self.assertIn("compact replacement checkpoint", prompts.consolidator)
-            self.assertIn("current run", prompts.run_memory)
             skill_directory = config_directory / "skills" / "skill-creator"
             self.assertTrue((skill_directory / "SKILL.md").is_file())
             self.assertTrue((skill_directory / "license.txt").is_file())
@@ -193,7 +196,6 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "agent_config.json",
                     config_directory / "prompts" / "SubAgent.md",
                     config_directory / "prompts" / "Consolidator.md",
-                    config_directory / "prompts" / "RunMemory.md",
                     config_directory / "skills" / "plugin-creator",
                 ),
             )
@@ -225,7 +227,6 @@ class ConfigTest(unittest.TestCase):
             prompts.mkdir()
             for filename in (
                 "Soul.md", "SubAgent.md", "Consolidator.md",
-                "RunMemory.md",
             ):
                 (prompts / filename).write_text(filename, encoding="utf-8")
 
@@ -267,7 +268,6 @@ class ConfigTest(unittest.TestCase):
             prompts.mkdir()
             for filename in (
                 "Soul.md", "SubAgent.md", "Consolidator.md",
-                "RunMemory.md",
             ):
                 (prompts / filename).write_text(filename, encoding="utf-8")
 

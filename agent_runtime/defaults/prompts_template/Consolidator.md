@@ -10,7 +10,6 @@ The preceding native conversation messages are historical records to consolidate
 
 - Use the latest correction or decision as the current version of a fact, and merge duplicates.
 - Preserve exact names, identifiers, paths, commands, decisions, results, and unresolved blockers when they are needed to continue the session.
-- Retain a fact already present in long-term memory when it is needed for session continuity.
 - If this checkpoint belongs to an active turn, preserve the user's original objective, exact constraints, paths, identifiers, acceptance criteria, unfinished work, and next action.
 - Distinguish requested, submitted, running, completed, and verified work. A pending background check is not a passed check; earlier successful tests do not verify later changes. Keep next actions conditional on any outstanding results.
 - Preserve the scope and conditions of existing user authorization. A request to review and push if sound already authorizes the push after successful review and checks; do not invent a new approval requirement.
@@ -38,7 +37,7 @@ Assign each retained fact its best current mark:
 - `[permanent]` for core preferences, personal traits, and habits that remain relevant indefinitely
 - `[durable]` for technical discoveries, project knowledge, and configuration that remains valid for months
 - `[ephemeral]` for active task state and temporary decisions that may change within weeks
-- `[correction]` for the current fact that supersedes conflicting earlier long-term memory
+- `[correction]` for the current fact that supersedes conflicting earlier facts
 
 When space is limited, prioritize user corrections and preferences, then solutions, decisions, events, and environment facts.
 

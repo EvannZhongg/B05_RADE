@@ -209,7 +209,7 @@ class SceneTaskRunner:
                     ),
                 )
                 tools = plane.select_main_tools(replace(
-                    plane.tool_context, scene=scene, deadline=deadline, knowledge=self._knowledge, memory=None,
+                    plane.tool_context, scene=scene, deadline=deadline, knowledge=self._knowledge,
                 ))
                 reflection = plane.agent.run(
                     json.dumps(prompt, ensure_ascii=False, indent=2),

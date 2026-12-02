@@ -32,7 +32,6 @@ RADE-server
 - 通过 WebSocket 双向转发共享协议
 - 管理单 Session 的页面附着、事件续传和显式 takeover
 - 提供已脱敏设置快照及配置更新 API
-- 展示长期记忆
 - 提供限制在当前运行的 `files/` 内的文件树，并在系统文件管理器中打开运行文件目录
 - 列出 `input/` 场景并提供 JSON 预览
 
@@ -44,7 +43,7 @@ HTTP / WebSocket 路由按模块拆分：
 | --- | --- |
 | `routes/sessions.py` | Session 查询与历史搜索、删除、active session 与 `/api/session` WebSocket |
 | `routes/run_files.py` | 浏览和打开当前运行的文件目录 |
-| `routes/settings.py` | 模型、设置、路由更新和长期记忆读取 |
+| `routes/settings.py` | 模型、设置和路由更新 |
 
 服务端非路由模块：
 
@@ -92,12 +91,12 @@ React 应用提供可折叠的 Session 列表、对话区和运行文件树。�
 | `src/chat/RuntimeIndicators/` | Context Window、计划和后台 Job |
 | `src/RunFiles.tsx` | 运行文件树与逐项复制相对路径 |
 | `src/CopyTextButton.tsx` | 复制按钮（代码块、表格与文件树共用） |
-| `src/Settings.tsx` | Provider、Agent、Memory、Skill、Plugin、MCP、Schedule 设置页 |
+| `src/Settings.tsx` | Provider、Agent、Skill、Plugin、MCP、Schedule 设置页 |
 | `src/api.ts` | HTTP API 类型与请求函数 |
 
 ## 设置与运行状态
 
-Settings 页面覆盖 Provider、默认路由、Agent Tool、上下文、Memory、Skill、Plugin、MCP 和 Schedule。API key 只写入 `.RADE/.env`，服务端返回的设置快照只包含凭据来源与是否已配置。
+Settings 页面覆盖 Provider、默认路由、Agent Tool、上下文、场景经验提取、Skill、Plugin、MCP 和 Schedule。API key 只写入 `.RADE/.env`，服务端返回的设置快照只包含凭据来源与是否已配置。
 
 对话输入框首字符为 `/` 时展开命令菜单。`/refresh` 在当前会话空闲时重新加载运行环境，保留对话和计划，并重连 MCP；支持点击、Enter 执行、Tab 补全、Esc 收起。运行中不能执行刷新，草稿保持不变。配置变化仍会在下一轮对话自动检查并应用。
 

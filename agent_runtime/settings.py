@@ -25,6 +25,7 @@ from .config import (
     EXECUTION_CONFIG_FILENAMES,
     load_model_options,
     load_runtime_skills,
+    load_scene_task_config,
 )
 from .plugins import PluginManager
 
@@ -148,6 +149,7 @@ class SettingsStore:
         agent_document = _read_json(self.agent_path)
         default_provider, models = load_model_options(self.provider_path)
         agent_config = load_agent_config(self.agent_path)
+        scene_config = load_scene_task_config(self.agent_path)
         env = load_environment(self.directory)
         providers_value = provider_document.get("providers")
         assert isinstance(providers_value, dict)
@@ -237,8 +239,7 @@ class SettingsStore:
                     }
                 },
                 "memory": {
-                    "enabled": agent_config.memory.enabled,
-                    "max_tokens": agent_config.memory.max_tokens,
+                    "enabled": scene_config.memory_enabled,
                 },
                 "subagent_roles": {
                     name: {
@@ -527,6 +528,7 @@ class SettingsStore:
             with os.fdopen(descriptor, "w", encoding="utf-8") as file:
                 json.dump(document, file)
             load_agent_config(path)
+            load_scene_task_config(path)
         finally:
             path.unlink(missing_ok=True)
 

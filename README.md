@@ -4,7 +4,7 @@
   <b>English</b> &middot; <a href="README.zh-CN.md">简体中文</a>
 </div>
 
-RADE is an open-source, lightweight personal agent application. It provides per-run file operations, session persistence, context management, long-term memory, plans, subagents, and Skill / Plugin / MCP extensibility, with a TUI and a GUI.
+RADE is an open-source, lightweight personal agent application. It provides per-run file operations, session persistence, context management, scene experience, plans, subagents, and Skill / Plugin / MCP extensibility, with a TUI and a GUI.
 
 ```text
 TUI ───────────────────────── Bridge ── agent_runtime ── agent_core
@@ -23,10 +23,10 @@ RADE-server
 - **Direct local execution**: Shell and command Hooks run with the current user's host permissions and the run’s files directory as their working directory. Built-in file tools resolve paths within the run’s files directory.
 - **A complete agent loop**: streaming responses, tool batches, context compaction, steer, cancel, plans, and background jobs.
 - **Resumable sessions**: conversation and execution events are written to an append-only JSONL journal, and the TUI and GUI can read the same kind of session.
-- **Memory** stores long-term context for each run.
-- **Models** use Chat Completions or Responses through the OpenAI SDK. Subagents, context compression, and memory use the main agent’s selected provider.
+- **Scene experience** retains evidence-linked lessons and verified comparisons across runs.
+- **Models** use Chat Completions or Responses through the OpenAI SDK. Subagents, context compression, and scene experience extraction use the main agent’s selected provider.
 - **Extension system**: standalone skills, skills / agents / MCP / [command hooks](docs/plugin-hooks.md) provided by plugins, and standalone MCP servers.
-- **Two frontends** support interactive turns. The TUI suits terminal workflows. The GUI provides multi-session management, a run file tree, settings, and memory.
+- **Two frontends** support interactive turns. The TUI suits terminal workflows. The GUI provides multi-session management, a run file tree, and settings.
 
 ## Quick start
 
@@ -98,7 +98,7 @@ Runtime layers:
 
 | Document | Scope |
 | --- | --- |
-| [`agent_core`](agent_core/README.md) | Agent loop, context, session, tools, execution, memory, plans, jobs, providers, skills, and MCP mechanisms |
+| [`agent_core`](agent_core/README.md) | Agent loop, context, session, tools, execution, plans, jobs, providers, skills, and MCP mechanisms |
 | [`agent_runtime`](agent_runtime/README.md) | Configuration, prompts, plugin discovery, runtime assembly, execution plane, session binding, and turn entry |
 
 Frontends and SDK:
@@ -119,13 +119,13 @@ Frontends and SDK:
 | Path | Contents |
 | --- | --- |
 | `.RADE/provider_config.json` | Provider definitions and the default main agent provider |
-| `.RADE/agent_config.json` | Tools, context, memory, subagents, and MCP |
+| `.RADE/agent_config.json` | Tools, context, scene experience, subagents, and MCP |
 | `.RADE/.env` | The secrets and environment variables referenced by the configuration |
-| `.RADE/prompts/` | Main agent, subagent, compaction, and memory prompts |
+| `.RADE/prompts/` | Main agent, subagent, and compaction prompts |
 | `.RADE/skills/` | Standalone skills |
 | `.RADE/plugins/` | Plugin capability packages |
 | `.RADE/AGENTS.md` | Application-wide runtime instructions |
-| `.RADE/runs/<run_id>/` | Journal, run settings, memory, subagent records, and `files/` for scene snapshots, solver files, and tool artifacts |
+| `.RADE/runs/<run_id>/` | Journal, run settings, subagent records, and `files/` for scene snapshots, solver files, and tool artifacts |
 
 The default configuration and built-in resources live in [`agent_runtime/defaults/`](agent_runtime/defaults). See [`agent_runtime/README.md`](agent_runtime/README.md) for how assembly works.
 
@@ -156,12 +156,6 @@ npm test
 
 
 On Windows the shell tool uses PowerShell 7, so PowerShell 7 has to be installed separately.
-
-## Contributors
-
-- [AKArrok](https://github.com/AKArrok): reported and verified the append-only journal tail-append issue ([#2](https://github.com/EvannZhongg/Nosis/pull/2)).
-- [George Pickett](https://github.com/georgeatparallel): contributed the Parallel Search MCP integration ([#4](https://github.com/EvannZhongg/Nosis/pull/4)).
-- [Pocket99](https://github.com/Pocket99): contributed the initial GUI, with sessions, workspace browsing, and model switching ([#1](https://github.com/EvannZhongg/Nosis/pull/1)).
 
 ## License
 

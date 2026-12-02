@@ -30,9 +30,6 @@ from agent_core import (
     JobStatusEvent,
     Message,
     LLMResponse,
-    MemoryCandidate,
-    MemoryDocument,
-    MemoryStore,
     PlanManager,
     PlanSnapshot,
     PlanStep,
@@ -1258,7 +1255,9 @@ class InterruptedTurnTest(BridgeTestCase):
         ])
         memory_call, = [event for event in self.session.journal if event.event_type == "memory_completed"]
         self.assertEqual(memory_call.payload["status"], "cancelled")
-        self.assertEqual(plane.memory.store.load(self.session_id), MemoryDocument())
+        with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM memories").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT status FROM summary_runs").fetchone()[0], "failed")
 
     def test_failed_turn_archives_evidence_without_summary(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
@@ -1697,7 +1696,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
         self.assertEqual(emitted(stdout)[-1]["phase"], "inactive")
 
-    def test_compression_and_memory_use_selected_model(self) -> None:
+    def test_compression_and_scene_summary_use_selected_model(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
         bridge, _ = self.make_bridge([], root)
@@ -1716,7 +1715,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertIs(plane.agent._provider, plane.provider)
         self.assertIs(plane.agent._context._provider, plane.provider)
         self.assertEqual(plane.agent._context.limits.compression_threshold, 825)
-        self.assertIs(plane.memory.reconciler._provider, plane.provider)
+        self.assertIs(plane.scene_memory.provider, plane.provider)
 
         session = bridge.host.sessions.session
         for index in range(8):
@@ -1729,15 +1728,6 @@ class BridgeSessionOpenTest(BridgeTestCase):
             ),
         ):
             plane.agent._context.archive(plane.agent._context.build_request(plane.agent._tools.definitions))
-        plane.memory.remember(MemoryCandidate("fact", "A fact."))
-        with patch.object(
-            plane.provider, "stream_cancellable",
-            return_value=LLMResponse(
-                content='{"entries":[{"kind":"fact","content":"A fact."}]}',
-                usage=TokenUsage(12, 6, 18, 0, None),
-            ),
-        ):
-            plane.memory.reconcile_pending()
         stored = bridge.host.sessions.store.load(session.session_id)
         calls = [event for event in stored.journal
                  if event.event_type in {"compression_completed", "memory_completed"}]
@@ -1745,15 +1735,10 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual([(event.event_type, r["scope"], r["model"], r["status"])
                           for event, r in zip(calls, records)], [
             ("compression_completed", None, "openai/second", "completed"),
-            ("memory_completed", "run", "openai/second", "completed"),
         ])
         self.assertEqual(records[0]["usage"], {
             "input_tokens": 50, "output_tokens": 8, "total_tokens": 58,
             "cache_read_tokens": 30, "cache_write_tokens": 10,
-        })
-        self.assertEqual(records[1]["usage"], {
-            "input_tokens": 12, "output_tokens": 6, "total_tokens": 18,
-            "cache_read_tokens": 0, "cache_write_tokens": None,
         })
         self.assertEqual(session.cache_usage, CacheUsage(50, 30))
         self.assertEqual(stored.cache_usage, CacheUsage(50, 30))
@@ -1761,7 +1746,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual(len(compression), 1)
         self.assertEqual(compression[0].payload["usage"], records[0]["usage"])
 
-    def test_subagent_compression_and_memory_are_logged_in_own_session(self) -> None:
+    def test_subagent_compression_is_logged_in_own_session(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
         bridge, _ = self.make_bridge([], root)
@@ -1775,7 +1760,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 "subagent_roles": {
                     "researcher": {
                         "description": "Reads files.",
-                        "tools": {},
+                        "tools": {"list_directory": True},
                     },
                 },
             },
@@ -1796,17 +1781,12 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertIs(provider, plane.provider)
         responses = [
             LLMResponse(content=None, tool_calls=(
-                ToolCall("child-call", "remember", {
-                    "kind": "fact", "content": "A durable fact.",
-                }),
+                ToolCall("child-call", "list_directory", {"path": "."}),
             )),
             LLMResponse(content="- [durable] Inspected the directory.",
                         usage=TokenUsage(500, 10, 510, 450, None)),
             LLMResponse(content="Finished inspection.",
                         usage=TokenUsage(100, 10, 110, 50, None)),
-            LLMResponse(content=json.dumps({"entries": [
-                {"kind": "fact", "content": "A durable fact."},
-            ]}), usage=TokenUsage(1000, 10, 1010, 0, None)),
         ]
         with (
             patch.object(
@@ -1831,23 +1811,15 @@ class BridgeSessionOpenTest(BridgeTestCase):
         calls = [event for event in child.journal
                  if event.event_type in {"compression_completed", "memory_completed"}]
         records = [event.payload for event in calls]
-        self.assertEqual(len(records), 2)
+        self.assertEqual(len(records), 1)
         self.assertEqual(
             (calls[0].event_type, records[0]["model"], records[0]["status"]),
             ("compression_completed", "openai/second", "completed"),
-        )
-        self.assertEqual(
-            (calls[1].event_type, records[1]["scope"], records[1]["model"], records[1]["status"]),
-            ("memory_completed", "run", "openai/second", "completed"),
         )
         self.assertFalse(any(event.event_type in {"compression_completed", "memory_completed"}
                              for event in parent_session.journal))
         self.assertEqual(child.cache_usage, CacheUsage(600, 500))
         self.assertIsNone(parent_session.cache_usage)
-        self.assertEqual(
-            plane.memory.store.load(plane.memory.run_id).facts,
-            ("A durable fact.",),
-        )
 
     def test_applies_provider_request_policy_to_shared_provider(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -2244,12 +2216,10 @@ class BridgeSessionOpenTest(BridgeTestCase):
 
         request = plane.agent._context.build_request()
         prompt = request.system_prompt
-        runtime_context = request.messages[0].content
 
         self.assertTrue(prompt.startswith("Custom runtime prompt"))
         self.assertNotIn(str(plane.files.path), prompt)
-        self.assertNotIn("## Long-term Memory", prompt)
-        self.assertIn("## Long-term Memory", runtime_context)
+        self.assertEqual(request.messages, ())
 
     def test_injects_runtime_instructions_without_persisting_them(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -2294,40 +2264,6 @@ class BridgeSessionOpenTest(BridgeTestCase):
             "first rule", second_plane.agent._context._system_prompt
         )
 
-    def test_memory_changes_are_loaded_by_the_next_runtime(self) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(directory)
-        bridge, _ = self.make_bridge([], root)
-        bridge.open_session(open_session_message(root))
-        first_plane = bridge.host.planes.ensure(bridge.host.sessions)
-        store = MemoryStore(root / "runs")
-        store.write(
-            bridge.host.sessions.session.session_id,
-            MemoryDocument(preferences=("Prefer concise responses.",)),
-        )
-        (root / "MEMORY.md").write_text(
-            "# RADE Global Memory\n\n## Facts\n- Legacy shared fact.\n",
-            encoding="utf-8",
-        )
-
-        second_plane = bridge.host.planes.ensure(bridge.host.sessions)
-
-        self.assertIs(second_plane, first_plane)
-        self.assertNotIn(
-            "Prefer concise responses.",
-            second_plane.agent._context._system_prompt,
-        )
-
-        bridge.host.planes.close()
-        third_plane = bridge.host.planes.ensure(bridge.host.sessions)
-
-        self.assertIsNot(third_plane, first_plane)
-        request = third_plane.agent._context.build_request()
-        self.assertNotIn("Prefer concise responses.", request.system_prompt)
-        runtime_context = request.messages[0].content
-        self.assertIn("Prefer concise responses.", runtime_context)
-        self.assertNotIn("Legacy shared fact.", runtime_context)
-        self.assertIn("current request has highest priority", runtime_context)
 
     def test_rebuilds_the_execution_plane_when_agent_config_changes(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -2708,7 +2644,7 @@ class SubagentRoleStartTest(BridgeTestCase):
 
         self.assertEqual(
             [definition.name for definition in plane.agent._tools.definitions],
-            ["update_plan", "remember", "strategy_list", "experiment_get"],
+            ["update_plan", "strategy_list", "experiment_get"],
         )
 
     def test_runtime_tools_are_registered_only_for_the_main_agent(self) -> None:

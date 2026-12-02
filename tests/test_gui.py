@@ -16,8 +16,6 @@ from tests.filesystem_fixtures import symlinks_available
 from agent_core import (
     TokenUsage,
     JsonlSessionStore,
-    MemoryDocument,
-    MemoryStore,
     Session,
     SessionInUseError,
     Workspace,
@@ -1532,30 +1530,9 @@ class GuiTest(unittest.TestCase):
         self.assertNotIn("secret", json.dumps(body))
         self.assertIn("RADE_THIRD_API_KEY=secret", (self.config / ".env").read_text())
 
-    def test_memory_api_returns_run_documents(self) -> None:
-        memory = MemoryStore(self.config / "runs")
-        memory.write(
-            "files-run",
-            MemoryDocument(
-                facts=("This workspace uses FastAPI.",),
-                decisions=("Keep Bridge as the runtime boundary.",),
-            ),
-        )
-
+    def test_run_memory_endpoint_is_not_available(self) -> None:
         with self.client() as client:
-            response = client.get("/api/memory")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {
-            "runs": [{
-                "run_id": "files-run",
-                "memory": {
-                    "preferences": [],
-                    "facts": ["This workspace uses FastAPI."],
-                    "decisions": ["Keep Bridge as the runtime boundary."],
-                },
-            }],
-        })
+            self.assertEqual(client.get("/api/memory").status_code, 404)
 
     def test_searches_history_with_bounded_snippets_and_browser_offsets(self) -> None:
         session = Session("searchable")

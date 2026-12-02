@@ -9,7 +9,6 @@ from .subagent import SubagentTool
 from .job_control import JobControlTool
 from .write_file import WriteFileTool
 from .update_plan import UpdatePlanTool
-from .remember import RememberTool
 
 
 def builtin_catalog():
@@ -34,7 +33,6 @@ def builtin_catalog():
             SubagentTool(),
             JobControlTool(),
             UpdatePlanTool(),
-            RememberTool(),
         )
     )
 
@@ -50,7 +48,6 @@ __all__ = [
     "SubagentTool",
     "JobControlTool",
     "UpdatePlanTool",
-    "RememberTool",
     "WriteFileTool",
     "builtin_catalog",
 ]

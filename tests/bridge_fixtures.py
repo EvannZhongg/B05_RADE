@@ -125,7 +125,6 @@ def open_session_message(
             "Role {{role}}: {{role_description}}"
         ),
         "Consolidator.md": "Consolidate the conversation.",
-        "RunMemory.md": "Reconcile workspace memory as JSON.",
     }.items():
         path = prompts / filename
         if not path.exists():

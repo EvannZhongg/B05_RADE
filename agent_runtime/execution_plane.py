@@ -9,7 +9,6 @@ from agent_core import (
     ContextWindow,
     HostCommandExecutor,
     JobManager,
-    MemoryManager,
     Workspace,
     RuntimeInstructions,
     SkillRegistry,
@@ -48,7 +47,6 @@ class ExecutionPlane:
     mcp: "McpClientManager"
     hooks: HookRunner = field(default_factory=HookRunner)
     role_tools: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    memory: MemoryManager | None = None
     scene_memory: MemorySummarizer | None = None
     agent: Agent | None = None
     tool_context: SceneToolContext | None = None
@@ -63,7 +61,6 @@ class ExecutionPlane:
                 "read_skill",
                 "update_plan",
                 *self.mcp.tool_names,
-                "remember",
                 QuerySceneTool.name,
                 StrategyListTool.name,
                 ExperimentRunTool.name,
@@ -98,7 +95,6 @@ class ExecutionPlane:
         self.jobs = None
         self.agent = None
         self.tool_context = None
-        self.memory = None
         self.scene_memory = None
         self.context_window = None
         try:

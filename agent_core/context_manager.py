@@ -10,7 +10,6 @@ from .llm import (
     AuxiliaryModelCall, LLMProvider, LLMRequest, LLMResponse,
     with_generation_limit,
 )
-from .memory import MemoryDocument
 from .plan import plan_snapshot_to_dict
 from .projection import ContextUnit, project_context_units
 from .session import Message, Session, UserAnchor
@@ -83,14 +82,12 @@ class ContextManager:
         system_prompt: str,
         consolidator_prompt: str,
         config: AgentConfig,
-        memory_context: MemoryDocument | None = None,
         jobs: "JobManager | None" = None,
     ) -> None:
         self._provider = provider
         self._session = session
         self._system_prompt = system_prompt
         self._consolidator_prompt = consolidator_prompt
-        self._memory_context = memory_context
         self._jobs = jobs
         self._output_reserve_tokens = config.output_reserve_tokens
         self._max_generation_tokens = config.max_generation_tokens
@@ -271,14 +268,9 @@ class ContextManager:
         return self._session.archived_item_cursor
 
     def _stable_runtime_context_message(self) -> Message | None:
-        sections = ["[Runtime Context]"]
-        if self._memory_context is not None:
-            sections.append(self._memory_context.prompt_section())
-        if self._session.archived_summary is not None:
-            sections.append(f"[Archived Context Summary]\n{self._session.archived_summary}")
-        if len(sections) == 1:
+        if self._session.archived_summary is None:
             return None
-        return Message(role="system", content="\n\n".join(sections))
+        return Message(role="system", content=f"[Runtime Context]\n\n[Archived Context Summary]\n{self._session.archived_summary}")
 
     def _dynamic_runtime_context_message(self) -> Message | None:
         sections = []

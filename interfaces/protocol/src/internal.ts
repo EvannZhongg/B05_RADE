@@ -26,7 +26,7 @@ export type AgentSettings = {
   max_generation_tokens: number | null;
   tools: Record<string, boolean>;
   context: { compression: { enabled: boolean; trigger_ratio: number | null; keep_recent_units: number; user_anchor_token_budget: number } };
-  memory: { enabled: boolean; max_tokens: number };
+  memory: { enabled: boolean };
   subagent_roles: Record<string, { enabled: boolean; description: string; tools: Record<string, boolean>; mcp: Record<string, boolean | Record<string, boolean>> }>;
   mcp_enabled: boolean;
 };

@@ -1,9 +1,7 @@
-"""GUI settings, model, and memory endpoints."""
+"""GUI settings and model endpoints."""
 
 from fastapi import APIRouter, Body, HTTPException
 
-from agent_core import MemoryDocument
-from agent_runtime.config import memory_store
 from agent_runtime.settings import SettingsStore
 
 
@@ -27,22 +25,6 @@ def create_settings_router(settings: SettingsStore) -> APIRouter:
             return settings.snapshot()
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
-
-    @router.get("/api/memory")
-    def get_memory() -> dict[str, object]:
-        try:
-            runs = memory_store(settings.directory).load_all()
-        except (OSError, ValueError) as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-        return {
-            "runs": [
-                {
-                    "run_id": run_id,
-                    "memory": _memory_document_to_dict(document),
-                }
-                for run_id, document in sorted(runs.items())
-            ],
-        }
 
     @router.put("/api/settings/providers/{provider_id}")
     def save_provider_settings(
@@ -73,13 +55,3 @@ def create_settings_router(settings: SettingsStore) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     return router
-
-
-def _memory_document_to_dict(
-    document: MemoryDocument,
-) -> dict[str, list[str]]:
-    return {
-        "preferences": list(document.preferences),
-        "facts": list(document.facts),
-        "decisions": list(document.decisions),
-    }

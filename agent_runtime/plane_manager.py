@@ -1,14 +1,10 @@
 """Assembly, invalidation and resource ownership for one execution plane."""
 
 from contextlib import ExitStack
-from functools import partial
 from pathlib import Path
-from typing import Callable
 from agent_core import (
     Agent,
     JobManager,
-    MemoryManager,
-    MemoryReconciler,
     McpConfig,
     SubagentRole,
     SubagentRoleRegistry,
@@ -18,7 +14,6 @@ from agent_core import (
     builtin_catalog,
     load_agent_config,
     merge_mcp_servers,
-    Session,
 )
 from agent_core.prompting import render_system_prompt
 from agent_core.llm import LLMProvider
@@ -32,7 +27,7 @@ from .config import (
     load_config,
     load_prompt_templates,
     load_runtime_skills,
-    memory_store,
+    load_scene_task_config,
 )
 from .execution_plane import ExecutionPlane
 from .experiments import ExperimentRunner
@@ -196,34 +191,6 @@ class ExecutionPlaneManager:
             instructions = plane.instructions
             plugin_agents = plane.plugin_agents
             mcp = plane.mcp
-            store = None
-            memory_context = None
-            if agent_config.memory.enabled:
-                store = memory_store(self._config_directory)
-                store.initialize(session.session.session_id)
-                memory_context = store.load(session.session.session_id)
-            memory = None
-
-            def create_memory(
-                owner: Session,
-            ) -> MemoryManager:
-                assert store is not None
-                return MemoryManager(
-                    session.session.session_id,
-                    store,
-                    MemoryReconciler(
-                        main_provider,
-                        prompt=prompts.run_memory,
-                        max_tokens=agent_config.memory.max_tokens,
-                        on_auxiliary_call=partial(
-                            owner.auxiliary_model_completed, model=main_provider.model_name,
-                        ),
-                    ),
-                )
-
-            if memory_context is not None:
-                memory = create_memory(session.session)
-
             jobs = JobManager(session.session)
             plane.jobs = jobs
             jobs.set_update_callback(self.callbacks.on_job_update)
@@ -236,7 +203,6 @@ class ExecutionPlaneManager:
                 instructions,
                 plugin_agents,
                 plane.role_tools,
-                create_memory if store is not None else None,
             )
             context = SceneToolContext(
                 workspace=files,
@@ -249,7 +215,6 @@ class ExecutionPlaneManager:
                 experiments=ExperimentRunner(BUILTIN_STRATEGIES, jobs, files),
                 skills=skills,
                 plan=session.plan,
-                memory=memory,
                 hooks=plane.hooks,
                 on_hook_event=lambda event: self.callbacks.on_event(event, session.session.current_turn_id),
             )
@@ -266,13 +231,11 @@ class ExecutionPlaneManager:
                     ),
                 ),
                 consolidator_prompt=prompts.consolidator,
-                memory_context=memory_context,
                 config=agent_config,
                 tools=tools,
                 context=context,
             )
-            plane.memory = memory
-            if agent_config.memory.enabled:
+            if load_scene_task_config(self._agent_config_path).memory_enabled:
                 plane.scene_memory = MemorySummarizer(main_provider)
             plane.agent = agent
             plane.tool_context = context
@@ -312,7 +275,6 @@ class ExecutionPlaneManager:
         runtime_instructions: RuntimeInstructions,
         plugin_agents: tuple[PluginAgent, ...],
         role_tools: dict[str, tuple[str, ...]],
-        memory_factory: Callable[[Session], MemoryManager] | None,
     ) -> SubagentRuntime | None:
         """Build the sub-agent runtime, or None when no role is configured."""
         if not agent_config.tools.is_enabled("subagent"):
@@ -348,7 +310,6 @@ class ExecutionPlaneManager:
             subagent_prompt_template=subagent_prompt_template,
             consolidator_prompt=consolidator_prompt,
             runtime_instructions=runtime_instructions,
-            memory_factory=memory_factory,
         )
 
 

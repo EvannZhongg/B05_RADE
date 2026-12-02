@@ -54,7 +54,6 @@ class SettingsStoreTest(unittest.TestCase):
         })
         self.assertEqual(snapshot["agent"]["memory"], {
             "enabled": True,
-            "max_tokens": 3000,
         })
 
     def test_snapshot_lists_rade_skills_and_enabled_plugin_skills(self) -> None:
@@ -85,9 +84,10 @@ class SettingsStoreTest(unittest.TestCase):
 
     def test_invalid_agent_update_does_not_replace_file(self) -> None:
         before = (self.root / "agent_config.json").read_text()
-        with self.assertRaises(ValueError):
-            self.store.save_agent({"max_same_tool_calls": 0})
-        self.assertEqual((self.root / "agent_config.json").read_text(), before)
+        for payload in ({"max_same_tool_calls": 0}, {"memory": {"enabled": "yes"}}):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                self.store.save_agent(payload)
+            self.assertEqual((self.root / "agent_config.json").read_text(), before)
 
     def test_clearing_provider_secret_removes_its_dotenv_reference(self) -> None:
         (self.root / ".env").write_text("FIRST_KEY=secret\nOTHER=kept\n", encoding="utf-8")

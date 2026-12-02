@@ -5,7 +5,6 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
 
 from agent_core import (
     AgentConfig,
@@ -179,21 +178,6 @@ class SubagentRoleRegistryTest(unittest.TestCase):
 
 
 class SubagentToolTest(unittest.TestCase):
-    def test_child_memory_respects_parent_capability(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            provider = StaticProvider()
-            worker = role("worker", "Inspect", provider=provider)
-            parent = context(Path(directory), (worker,))
-            memory_factory = Mock(side_effect=AssertionError("parent memory is unavailable"))
-            child_runtime = SubagentRuntime(
-                config=SUBAGENT_CONFIG, catalog=builtin_catalog(), roles=SubagentRoleRegistry((worker,)),
-                subagent_prompt_template=SUBAGENT_PROMPT, consolidator_prompt=CONSOLIDATOR_PROMPT,
-                runtime_instructions=RuntimeInstructions((), "empty"),
-                memory_factory=memory_factory,
-            )
-            self.assertEqual(child_runtime.run("worker", "Inspect", parent), "child answer")
-            memory_factory.assert_not_called()
-            self.assertNotIn("remember", {tool.name for tool in provider.requests[0].tools})
 
     def test_background_progress_is_bounded_and_excludes_final_report(self) -> None:
         final_entered = threading.Event()

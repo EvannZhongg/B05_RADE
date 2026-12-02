@@ -9,7 +9,7 @@
 ```text
 RuntimeHost
 ├── SessionRuntimeController   运行、Session、Provider 与计划
-├── ExecutionPlaneManager      Agent、Tool、MCP 连接、Memory、Job 等原子装配
+├── ExecutionPlaneManager      Agent、Tool、MCP 连接、场景经验提取、Job 等原子装配
 └── SceneTaskRunner            场景任务编排、控制与结果交付
 ```
 
@@ -25,7 +25,7 @@ RuntimeHost
 - 已解析的 Agent 配置及配置 fingerprint
 - Runtime Instructions 及其 fingerprint
 - 已装配的 Agent（含其 Tool）与执行路由
-- Memory、MCP Client Manager、后台 Job 和上下文窗口
+- 场景经验提取器、MCP Client Manager、后台 Job 和上下文窗口
 
 `ExecutionPlaneManager.ensure()` 在首个 `rethink` 场景任务或显式刷新时装配。复用条件是运行、Provider 名称、解析后的 Agent 配置、配置 fingerprint、Instructions fingerprint 与有效 MCP 配置全部一致；任一变化时旧 plane 整体关闭并在下一次使用时重新创建。关闭时由执行面关闭其 MCP 连接及 stdio 子进程。
 
@@ -37,7 +37,7 @@ RuntimeHost
 - 使用 OpenAI SDK 按配置装配 Chat Completions 或 Responses
 - 为执行面建立一个以当前运行的 `files/` 为工作目录的宿主命令执行器
 - 从内置 Catalog 按主 Agent 和子 Agent 角色选择 Tool
-- 注入 Session、Plan、Memory、命令执行器和用户交互能力
+- 注入 Session、Plan、命令执行器和用户交互能力
 - 加载 standalone Skill、Plugin Skill、Plugin Agent 与 MCP Server
 - 构造子 Agent 角色注册表和后台 Job Manager
 - 启动 MCP Server 并汇总非致命 Runtime warning
@@ -50,7 +50,7 @@ Manager 在后台线程中并发连接 Server，装配其他依赖后通过 `wai
 
 主 Agent 与子 Agent 通过同一执行面的 Tool Catalog 和上下文调用 MCP，取消走共享的 Turn 控制。切换运行时重建执行面。Provider、配置、Instructions 或有效 MCP 配置变化时，旧执行面连同 MCP 连接一起关闭，随后重新启动和发现工具。
 
-Server 初始化返回的 `instructions` 由 Manager 在成功注册时保存为执行面内的固定快照。主 Agent 与子 Agent 按实际选出的 MCP ToolSet 取得相关 Server 的完整说明，在创建 Agent 时追加到 system prompt 的 Runtime Instructions 与 Skill 目录之后、Memory 和压缩摘要之前。说明保留 Server 身份及原文，不另行列举工具名，不覆盖执行、授权或任务约束；无可见工具、无说明或注册失败的 Server 不注入。说明顺序不受连接完成顺序影响，不随 Turn、计划或 Jobs 更新，也不由历史压缩摘要替代。
+Server 初始化返回的 `instructions` 由 Manager 在成功注册时保存为执行面内的固定快照。主 Agent 与子 Agent 按实际选出的 MCP ToolSet 取得相关 Server 的完整说明，在创建 Agent 时追加到 system prompt 的 Runtime Instructions 与 Skill 目录之后、压缩摘要之前。说明保留 Server 身份及原文，不另行列举工具名，不覆盖执行、授权或任务约束；无可见工具、无说明或注册失败的 Server 不注入。说明顺序不受连接完成顺序影响，不随 Turn、计划或 Jobs 更新，也不由历史压缩摘要替代。
 
 stdio 的相对 cwd 基于运行文件目录解析，未配置时使用该目录；Plugin Server 的 cwd 由 PluginLoader 解析到 Plugin 根目录。streamable HTTP 直接使用当前 Runtime 的环境与配置 headers。
 
@@ -130,8 +130,7 @@ Chat Completions 使用 `response_format.json_schema`，Responses 使用 `text.f
 `knowledge_query` 是统一检索入口：返回 `knowledge` 中的已验证策略比较和 `memories` 中的候选经验，
 可用 `query` 搜索候选文本。结构匹配使用原始场景计算的类别，不依赖模型生成的特征；
 同规模结果优先，引用已冲突正式知识的候选也退出检索。`knowledge_explain` 支持候选 ID、版本和来源证据 ID。
-候选经验仍须在当前场景复测。场景 Turn 不注入通用 `remember` 能力，子 Agent 沿用父上下文的能力边界；
-Core 的运行级偏好、事实与决策记忆机制继续供通用调用方复用。
+候选经验仍须在当前场景复测。`memory.enabled` 由 Runtime 的场景任务配置读取，只控制候选经验提取。
 
 ## 配置与默认资源
 
@@ -140,7 +139,7 @@ Core 的运行级偏好、事实与决策记忆机制继续供通用调用方复
 | 路径 | 用途 |
 | --- | --- |
 | `provider_config.json` | Provider 定义与主 Agent 的默认 Provider |
-| `agent_config.json` | Tool、上下文、记忆、子 Agent、MCP、Instructions、场景任务 |
+| `agent_config.json` | Tool、上下文、场景经验、子 Agent、MCP、Instructions、场景任务 |
 
 `agent_config.json` 的 `scene_task` 配置场景任务。两种模式共用同一基线，每次任务开始时读取配置。
 
@@ -156,7 +155,7 @@ Core 的运行级偏好、事实与决策记忆机制继续供通用调用方复
 
 `budget_seconds` 是任务执行预算。到达截止时间时，Runtime 通过取消机制停止求解和模型等待。结果在预算内提交后，候选经验提取也只使用剩余预算。
 | `.env` | `${ENV_NAME}` 引用的密钥，由 `settings.py` 读写 |
-| `prompts/` | `Soul.md`、`SubAgent.md`、`Consolidator.md`、`RunMemory.md` |
+| `prompts/` | `Soul.md`、`SubAgent.md`、`Consolidator.md` |
 | `skills/` | standalone Skill |
 | `plugins/` | Plugin 安装目录 |
 | `AGENTS.md` | 应用级运行指令 |
@@ -165,7 +164,7 @@ Core 的运行级偏好、事实与决策记忆机制继续供通用调用方复
 
 Skill 仅从配置目录下的 `skills/` 和 `plugins/` 加载，默认分别为 `.RADE/skills/` 和 `.RADE/plugins/`。先注册 standalone Skill，再注册启用的插件通过 `plugin.json` 声明的 Skill。插件 Skill 使用 `<plugin>:<skill>` 标识，同一标识保留最先注册的 Skill。
 
-子 Agent（含插件角色）、上下文压缩和长期记忆合并共用当前 Session 选中的主 Provider。上下文压缩复用原请求前缀。压缩和记忆调用直接写入所属 Session 的 JSONL Journal，记录实际模型、任务、状态、耗时和用量，不进入对话上下文；子 Agent 调用保存在子 Session 中。模型请求超时和额外重试次数来自 `agent_config.json` 的 `provider` 字段。
+子 Agent（含插件角色）、上下文压缩和场景经验提取共用当前 Session 选中的主 Provider。上下文压缩复用原请求前缀。压缩和记忆调用直接写入所属 Session 的 JSONL Journal，记录实际模型、任务、状态、耗时和用量，不进入对话上下文；子 Agent 调用保存在子 Session 中。模型请求超时和额外重试次数来自 `agent_config.json` 的 `provider` 字段。
 
 每个 `provider_config.json` 的 `providers.<name>` 条目可以配置 `api: "responses"` 或 `api: "chat_completions"`，按协议选择原生 OpenAI SDK；与中转域名无关，也不在失败后切换协议。显式选择协议时，除 `deepseek/` 路由前缀会移除外，`model` 是原样发送的服务端模型 ID，例如 `gpt-6-astra` 或 `openai/gpt-5`（后者适用于要求该 ID 的网关）。
 
@@ -224,7 +223,7 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 
 ## 运行目录
 
-`.RADE/runs/<run_id>/` 保存当前运行。现阶段协议的 `session_id` 即 `run_id`。目录根部存放 JSONL Journal、`session.json`、记忆和子 Agent 记录。文件工具和 Shell 以 `files/` 为工作目录，场景输入快照、工具超长输出及求解文件都在其中。Runtime 启动场景 Turn 时将只读 `SceneState` 绑定到该 Turn 的 `query_scene`。
+`.RADE/runs/<run_id>/` 保存当前运行。现阶段协议的 `session_id` 即 `run_id`。目录根部存放 JSONL Journal、`session.json` 和子 Agent 记录。文件工具和 Shell 以 `files/` 为工作目录，场景输入快照、工具超长输出及求解文件都在其中。Runtime 启动场景 Turn 时将只读 `SceneState` 绑定到该 Turn 的 `query_scene`。
 
 ## 算法实验
 

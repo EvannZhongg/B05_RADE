@@ -17,7 +17,7 @@ from rade_tasks.scene import SceneState
 
 SECRET_KEYS = {"api_key", "apikey", "authorization", "access_token", "refresh_token",
                "password", "secret", "token"}
-DROP_KEYS = {"provider_data", "reasoning", "source_path", "output_path"}
+DROP_KEYS = {"provider_data", "reasoning", "source_path", "output_path", "task_metrics"}
 SECRET_PATTERN = re.compile(r"(?i)(bearer\s+)[^\s\"']+|(sk-[A-Za-z0-9_-]{8,})|"
                             r"((?:api[_-]?key|password|secret|token)[\"']?\s*[:=]\s*[\"']?)[^\s,\"']+")
 PATH_PATTERN = re.compile(r"(?i)(?:[A-Z]:\\[^\s\"']+|(?<![:/])/(?:[^\s/\"']+/)+[^\s\"']+)")

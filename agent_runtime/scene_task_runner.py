@@ -197,12 +197,13 @@ class SceneTaskRunner:
                 assert reflection_control is not None
                 prompt.update(
                     baseline=baseline,
+                    strategies=experiments.strategies.discover(),
                     objective=(
                         "Use knowledge_query to search verified comparisons and candidate experience. "
                         "Candidate memories require current-scene experiments; never treat their confidence as a score. "
                         "Reflect on the baseline and "
-                        "use registered experiments to test improvements. Compare completed experiments with "
-                        "experiment_get; inspect diagnostics and per-task deltas, and adjust schema-valid "
+                        "use experiment_run to test improvements. Job completion automatically supplies evaluated "
+                        "metrics, diagnostics and a bounded comparison to the baseline. Inspect this feedback and adjust schema-valid "
                         "parameters or seed when testing a hypothesis. Submit supported findings with "
                         "reflection_propose. The runtime "
                         "will validate and export the best allocation after this turn."
@@ -210,6 +211,7 @@ class SceneTaskRunner:
                 )
                 tools = plane.select_main_tools(replace(
                     plane.tool_context, scene=scene, deadline=deadline, knowledge=self._knowledge,
+                    baseline_experiment_id=baseline_id,
                 ))
                 reflection = plane.agent.run(
                     json.dumps(prompt, ensure_ascii=False, indent=2),

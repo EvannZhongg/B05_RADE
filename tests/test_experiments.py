@@ -22,7 +22,7 @@ from rade_tasks.algorithms.registry import StrategyRegistry
 from rade_tasks.knowledge import KnowledgeService, ReflectionProposal, ReflectionSource
 from rade_tasks.results import select_result
 from rade_tasks.scene import SceneState
-from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
+from tests.bridge_fixtures import BridgeTestCase, background_results, emitted, open_session_message
 from test_memory_summarizer import _memory
 
 
@@ -93,7 +93,7 @@ def test_invalid_results_and_process_errors_are_recorded(experiment_run, mode, s
     experiment_id = runner.submit("fixture", mode, scene, turn_id, deadline=deadline)["experiment_id"]
     jobs.wait_for_turn(turn_id)
     result = runner.get(experiment_id)
-    assert result["status"] == status
+    assert result["status"] == status, result
     assert result["valid"] is (False if status == "invalid" else None)
     assert diagnostic in result["diagnostic"]["message"]
     if mode == "timeout":
@@ -106,6 +106,12 @@ def test_invalid_results_and_process_errors_are_recorded(experiment_run, mode, s
     assert result["solver_elapsed_seconds"] > 0
     assert result["result_ref"] is None
     assert not (files.path / "experiments").exists()
+    feedback = next(update.output for update in jobs.drain_updates(turn_id)
+                    if update.job_id == experiment_id and update.status == "completed")
+    assert feedback["status"] == status
+    assert feedback["diagnostic"] == result["diagnostic"]
+    assert feedback["metrics"] is None and feedback["result_ref"] is None
+    assert "task_metrics" not in feedback
 
 
 def test_discovery_and_submission_validate_profiles(experiment_run):
@@ -201,10 +207,23 @@ def test_comparison_rejects_different_source_snapshots(experiment_run, tmp_path)
     source = tmp_path / "scene1_1.json"
     source.write_text(source.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     changed = prepare_scene_input(tmp_path, source.name, files)
+    with pytest.raises(ValueError, match="same scene snapshot"):
+        runner.submit("fixture", "candidate", changed, turn_id, deadline=deadline,
+                      baseline_experiment_id=baseline)
     candidate = runner.submit("fixture", "candidate", changed, turn_id, deadline=deadline)["experiment_id"]
     jobs.wait_for_turn(turn_id)
     with pytest.raises(ValueError, match="same scene snapshot"):
         runner.get(candidate, baseline)
+
+
+def test_invalid_experiment_cannot_be_used_as_a_submission_baseline(experiment_run):
+    runner, scene, turn_id, jobs, _, deadline = experiment_run
+    baseline = runner.submit("fixture", "invalid", scene, turn_id, deadline=deadline)["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    with pytest.raises(ValueError, match="completed valid experiment"):
+        runner.submit("fixture", "candidate", scene, turn_id, deadline=deadline,
+                      baseline_experiment_id=baseline)
+    assert len(jobs.drain_updates(turn_id)) == 3
 
 
 def test_marginal_greedy_accounts_for_previous_assignments_and_breaks_ties_by_task_index():
@@ -297,6 +316,53 @@ def test_solver_uses_remaining_budget_when_its_job_starts(experiment_run):
     assert runner.get(expired["experiment_id"])["diagnostic"]["budget_remaining_seconds"] == 0
 
 
+def test_500_task_feedback_is_bounded_and_full_metrics_survive_restore(experiment_run, tmp_path):
+    runner, _, turn_id, jobs, files, deadline = experiment_run
+    probabilities = [[0.0] * 500 for _ in range(20)]
+    for worker, row in enumerate(probabilities):
+        row[worker], row[worker + 20] = .5, .9
+    (tmp_path / "scene1_1.json").write_text(json.dumps({"P": probabilities, "v": [10] * 500}), encoding="utf-8")
+    scene = prepare_scene_input(tmp_path, "scene1_1.json", files)
+    files.resolve_path("solver.py").write_text(
+        'def solve(scene, parameters, *, seed):\n'
+        '    return [i + parameters["offset"] for i in range(len(scene.P))]\n', encoding="utf-8",
+    )
+    registration = {
+        "strategy_id": "large", "source_path": "solver.py", "description": "Shift tasks",
+        "parameter_schema": {"type": "object", "properties": {"offset": {"type": "integer"}},
+                             "required": ["offset"], "additionalProperties": False},
+        "profiles": {"default": {"parameters": {"offset": 0}, "seed": 0, "timeout_seconds": 10}},
+    }
+    baseline_id = runner.submit("large", "default", scene, turn_id, deadline=deadline,
+                                registration=registration)["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    candidate_id = runner.submit("large", "default", scene, turn_id, deadline=deadline,
+                                 parameters={"offset": 20}, baseline_experiment_id=baseline_id)["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    feedback = next(update.output for update in jobs.drain_updates(turn_id)
+                    if update.job_id == candidate_id and update.status == "completed")
+    assert feedback["valid"] is True and feedback["metrics"]["expected_value"] == 180
+    assert "task_metrics" not in feedback and "next" not in feedback
+    comparison = feedback["comparison"]
+    assert comparison["expected_value_delta"] == 80
+    assert comparison["improved_task_count"] == comparison["regressed_task_count"] == 20
+    assert comparison["unchanged_task_count"] == 460
+    assert len(comparison["top_improvements"]) == len(comparison["top_regressions"]) == 5
+    assert comparison["top_regressions"][0]["expected_value_delta"] < 0
+    assert "task_deltas" not in comparison
+    assert len(json.dumps(feedback)) < 7000
+    assert len(jobs.get(candidate_id).result_summary["task_metrics"]) == 500
+    restored = JsonlSessionStore(files.path.parent.parent).load("run")
+    restored_jobs = JobManager(restored)
+    try:
+        restored_runner = ExperimentRunner((), restored_jobs, files)
+        diagnostic = restored_runner.get(candidate_id, baseline_id)
+        assert len(diagnostic["comparison"]["task_deltas"]) == 500
+        assert len(restored_jobs.get(candidate_id).result_summary["task_metrics"]) == 500
+    finally:
+        restored_jobs.close()
+
+
 class TestExperimentBridge(BridgeTestCase):
     @pytest.fixture(autouse=True)
     def solver(self, strategy):
@@ -326,9 +392,15 @@ class TestExperimentBridge(BridgeTestCase):
             names = {tool.name for tool in request.tools}
             self.assertNotIn("remember", names)
             self.assertTrue({
-                "strategy_list", "experiment_run", "experiment_get", "read_file",
+                "algorithm_write", "algorithm_edit", "experiment_run", "read_file",
                 "knowledge_query", "reflection_propose", "knowledge_explain",
             } <= names)
+            assert not {"strategy_list", "strategy_register", "experiment_get"} & names
+            session = bridge.host.sessions.session
+            prompt = json.loads(session.items[0].content)
+            assert [strategy["strategy_id"] for strategy in prompt["strategies"]] == [
+                *(strategy.strategy_id for strategy in BUILTIN_STRATEGIES), "fixture",
+            ]
             results = {
                 item.tool_call_id: json.loads(item.content)["output"]
                 for item in bridge.host.sessions.session.items if item.role == "tool"
@@ -336,27 +408,22 @@ class TestExperimentBridge(BridgeTestCase):
             if "query" not in results:
                 return LLMResponse(content=None, tool_calls=(ToolCall("query", "knowledge_query", {}),))
             assert results["query"]["knowledge"] == []
-            if "discover" not in results:
-                source.unlink()
-                return LLMResponse(content=None, tool_calls=(ToolCall("discover", "strategy_list", {}),))
             if "baseline" not in results:
+                source.unlink()
                 return LLMResponse(content=None, tool_calls=(ToolCall(
                     "baseline", "experiment_run", {"strategy_id": "fixture", "config_id": "baseline"},
                 ),))
             baseline_id = results["baseline"]["experiment_id"]
-            jobs = bridge.host.planes.current.jobs
-            if "measured-baseline" not in results:
-                if jobs.get(baseline_id).status != "completed":
-                    return LLMResponse(content="Waiting for baseline")
-                return LLMResponse(content=None, tool_calls=(ToolCall(
-                    "measured-baseline", "experiment_get", {"experiment_id": baseline_id},
-                ),))
+            feedback = background_results(session)
+            if baseline_id not in feedback:
+                return LLMResponse(content="Waiting for baseline")
             if "candidate" not in results:
-                assert results["measured-baseline"]["metrics"]["expected_value"] == 10
+                assert feedback[baseline_id]["metrics"]["expected_value"] == 10
                 return LLMResponse(content=None, tool_calls=(ToolCall(
                     "candidate", "experiment_run", {
                         "strategy_id": "fixture", "config_id": "baseline",
                         "parameters": {"mode": "candidate"}, "seed": 42,
+                        "baseline_experiment_id": baseline_id,
                     },
                 ),))
             if "reflection" in results:
@@ -369,17 +436,12 @@ class TestExperimentBridge(BridgeTestCase):
                     "experiment_id": results["candidate"]["experiment_id"],
                     "expected_value_effect": "improved",
                 }),))
-            if "comparison" in results:
-                return LLMResponse(content=None, tool_calls=(ToolCall(
-                    "read-allocation", "read_file", {"path": results["comparison"]["result_ref"]},
-                ),))
             candidate_id = results["candidate"]["experiment_id"]
-            if jobs.get(candidate_id).status != "completed":
-                return LLMResponse(content="Waiting for candidate")
-            return LLMResponse(content=None, tool_calls=(ToolCall("comparison", "experiment_get", {
-                "experiment_id": candidate_id,
-                "baseline_experiment_id": baseline_id,
-            }),))
+            if candidate_id in feedback:
+                return LLMResponse(content=None, tool_calls=(ToolCall(
+                    "read-allocation", "read_file", {"path": feedback[candidate_id]["result_ref"]},
+                ),))
+            return LLMResponse(content="Waiting for candidate")
 
         with patch("agent_runtime.plane_manager.BUILTIN_STRATEGIES", (*BUILTIN_STRATEGIES, self.strategy)):
             plane = bridge.host.planes.ensure(bridge.host.sessions)
@@ -396,13 +458,10 @@ class TestExperimentBridge(BridgeTestCase):
             item.tool_call_id: json.loads(item.content)["output"]
             for item in session.items if item.role == "tool"
         }
-        assert [strategy["strategy_id"] for strategy in results["discover"]["strategies"]] == [
-            *(strategy.strategy_id for strategy in BUILTIN_STRATEGIES), "fixture",
-        ]
         assert results["candidate"] == {
             "experiment_id": results["candidate"]["experiment_id"], "status": "submitted", "elapsed_seconds": 0.0,
         }
-        comparison = results["comparison"]
+        comparison = background_results(session)[results["candidate"]["experiment_id"]]
         assert comparison["valid"] is True
         assert comparison["seed"] == 42
         assert comparison["version"] == "1.2.3"
@@ -420,9 +479,9 @@ class TestExperimentBridge(BridgeTestCase):
         }
         assert comparison["comparison"]["baseline_expected_value"] == 10.0
         assert comparison["comparison"]["expected_value_delta"] == 7.0
-        assert comparison["comparison"]["task_deltas"] == [
-            {"task_index": 0, "baseline_expected_value": 10.0, "expected_value": 10.0,
-             "expected_value_delta": 0.0, "assigned_workers_delta": -1},
+        assert comparison["comparison"]["improved_task_count"] == 1
+        assert comparison["comparison"]["unchanged_task_count"] == 1
+        assert comparison["comparison"]["top_improvements"] == [
             {"task_index": 1, "baseline_expected_value": 0.0, "expected_value": 7.0,
              "expected_value_delta": 7.0, "assigned_workers_delta": 1},
         ]
@@ -436,7 +495,7 @@ class TestExperimentBridge(BridgeTestCase):
         assert result["status"] == "completed"
         assert result["baseline_expected_value"] == 10.0
         assert result["expected_value"] == 17.0
-        assert result["experiment_id"] == comparison["experiment_id"]
+        assert result["experiment_id"] == results["candidate"]["experiment_id"]
         reflection = results["reflection"]
         assert reflection["status"] == "verified"
         assert reflection["source"] == {
@@ -457,7 +516,10 @@ class TestExperimentBridge(BridgeTestCase):
         jobs = JobManager(restored)
         self.addCleanup(jobs.close)
         runner = ExperimentRunner((), jobs, plane.files)
-        assert runner.get(comparison["experiment_id"], results["baseline"]["experiment_id"]) == comparison
+        restored_result = runner.get(results["candidate"]["experiment_id"], results["baseline"]["experiment_id"])
+        assert restored_result["metrics"] == comparison["metrics"]
+        assert len(restored_result["comparison"]["task_deltas"]) == 2
+        assert len(jobs.get(results["candidate"]["experiment_id"]).result_summary["task_metrics"]) == 2
 
         second_source = inputs / "scene1_2.json"
         second_source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,9]}', encoding="utf-8")

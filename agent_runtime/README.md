@@ -231,10 +231,12 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 
 默认基线使用 `multi_round_hungarian/default`：逐轮按当前边际收益执行最大权匹配，声明 30 秒求解上限。`hungarian_local_search` 从相同匹配解出发，执行单元改派、两单元任务交换和随机扰动重启，提供 `fast`（2 秒搜索预算、最多 4 次重启）与 `thorough`（30 秒搜索预算、最多 32 次重启）。随机种子控制重启，每次采纳前复算目标值，最终结果不低于匹配种子。策略、邻域和预算细节见 [算法说明](../rade_tasks/algorithms/README.md)。每个实验启动时，以配置声明的进程超时和任务剩余时间中的较小值限制求解进程，排队时间也消耗任务预算。
 
-- `strategy_list` 返回已注册策略的参数范围和通过校验的配置。
-- `strategy_register` 接收 `strategy_id`、当前 run 的 `files/` 内相对路径 `source_path`、`description`、`parameter_schema`、按 `config_id` 命名的 `profiles`，以及可选的函数名 `function`（默认 `solve`）。每个 profile 必须声明 `parameters`、`seed`、`timeout_seconds`。源文件必须是可独立加载的 Python 文件；注册仅检查语法，不在宿主进程执行代码。代码按 SHA-256 版本保存到 `files/strategies/<version>/solver.py`，注册清单原子保存到 run 根部的 `strategies.json`。返回值中的 `snapshot_ref` 可交给 `read_file`。同 ID 再次注册会更新本 run 后续实验使用的定义，不允许替换内置 ID。源文件编辑后须重新注册才会生效；已提交实验继续使用提交时的代码快照、参数及种子。Runtime 重建或恢复同一 run 时读取该清单，其他 run 不会发现或自动注册这些算法，旧快照保留用于审计。
-- `experiment_run` 在场景 Turn 内接受 `strategy_id` 和 `config_id`，可选 `parameters` 和 `seed`。参数逐字段覆盖 profile 默认值，再用注册策略的 `parameter_schema` 校验；未提供的参数和种子沿用 profile 值。覆盖不改变 profile 的进程超时，也不修改注册表。提交后台 Job 后立即返回 `experiment_id`、状态和当前耗时。Runtime 在独立进程内运行策略，独立评估器用原始 `P` 和 `v` 校验分配并复算期望处理价值。
-- `experiment_get` 查询本次运行的实际参数、种子和实验记录。成功的 `metrics` 包含总价值、已分配/空闲单元数、覆盖任务数和贡献最低的 5 个正价值任务。带上 `baseline_experiment_id` 可比较同一输入快照的总价值和所有逐任务贡献差异。失败的 `diagnostic` 为含 `code`、`message` 和具体详情的对象。求解产物写入 `files/experiments/<id>/allocation.json`。成功结果的 `result_ref` 相对于 `files/`，可直接传给 `read_file`。实验状态、实际配置和任务级指标随 Session Journal 保存。
+- 场景任务初始化时将本 run 的策略目录注入 Prompt，包含策略版本、参数 Schema、配置、种子与超时；不再暴露 `strategy_list` 或 `strategy_register`。
+- 默认配置关闭 `shell`、`write_file`、`edit_file` 的 Agent 暴露，保留通用工具实现。场景 Agent 使用 `algorithm_write` 和 `algorithm_edit` 创建、覆盖或精确编辑 `files/algorithms/` 下的 `.py` 源码；这些工具不能修改场景、实验产物或策略快照。
+- `experiment_run` 接受 `strategy_id`、`config_id`，以及可选的 `parameters`、`seed`、`baseline_experiment_id`。不传 `source_path` 时使用现有策略；传入时同时提交 `description`、`parameter_schema`、`profiles` 和可选的 `function`（默认 `solve`），在 Runtime 内完成源码注册、SHA-256 快照和实验提交。每个 profile 包含 `parameters`、`seed`、`timeout_seconds`。提交返回实验 ID、状态，以及本次 `registration`（如有）。参数覆盖不修改注册表或 profile 的超时。
+- 注册只校验语法，不在宿主进程执行源码。快照保存在 `files/strategies/<version>/solver.py`，清单原子保存至 run 根部的 `strategies.json`。同 ID 再提交源码会更新后续实验，不允许替换内置 ID；已提交实验保留原快照。Runtime 重建时恢复同一 run 的清单，其他 run 不自动发现这些策略。
+- Job 完成消息直接返回策略版本和入口、实际配置、种子、耗时、合法性、`metrics`、`diagnostic` 和 `result_ref`，无需额外工具查询。默认与场景基线比较，也可指定同一场景的已完成合法实验作为对照。比较包含总价值差、改善/退化/不变任务数量，以及改善和退化各最多 5 项。Agent 复用现有 Job 自动等待和结果回灌机制。
+- 完整 `task_metrics` 保存在 Job 的 `result_summary` 和 Session Journal 中，不进入实验完成消息或知识总结模型输入；Agent 只看到有界对比。成功产物位于 `files/experiments/<id>/allocation.json`；`result_ref` 相对于 `files/`，可供 `read_file` 使用。评分和最终导出仍由原始 `P`、`v` 独立复算。
 
 例如对局部搜索增加重启次数、改变种子，其他参数继承 `fast`：
 
@@ -247,13 +249,13 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 }
 ```
 
-`weakest_tasks` 附带原始零基任务索引、价值、成功概率、期望贡献、已分配单元数及原始矩阵中的候选单元数。低贡献可能源于价值低或任务不可达，不能单独视为算法缺陷。`covered_tasks` 只计成功概率大于零的任务；给零成功率组合分配单元仍是合法分配，但不计覆盖。`comparison.task_deltas` 按原始任务列顺序给出本次与基线的贡献及其差值、分配单元数量差，保留负差值。任一方未取得合法结果时，比较差值为 `null`。
+`weakest_tasks` 附带原始零基任务索引、价值、成功概率、期望贡献、已分配单元数及原始矩阵中的候选单元数。低贡献可能源于价值低或任务不可达，不能单独视为算法缺陷。`covered_tasks` 只计成功概率大于零的任务；给零成功率组合分配单元仍是合法分配，但不计覆盖。高级诊断接口的 `comparison.task_deltas` 按原始任务列顺序给出本次与基线的贡献及其差值、分配单元数量差，保留负差值。任一方未取得合法结果时，比较差值为 `null`。
 
 非法分配的 `diagnostic.errors` 一次性列出所有非法行、缺失行或多余行，索引从零开始，不返回部分得分。超时的 `diagnostic` 包含 `profile_timeout_seconds`、`budget_remaining_seconds` 和 `timed_out_by="profile" | "budget"`。剩余预算记录的是实际准备启动求解进程时的值（已扣除排队等耗时），不是查询时的剩余时间；预算已耗尽时记为零，两项上限相等时归为 `budget`。`solver_elapsed_seconds` 继续记录求解进程执行链路的耗时。
 
 `reflection_propose` 依据实际参数与种子区分有效配置，因此支持同一 profile 的调参对照。查询知识后，下一次 `experiment_run` 应同时传递所选配置的实际 `parameters` 和 `seed`，以复测同一调整。
 
-例如，先用 `write_file` 写入 `solver.py`：
+例如，先用 `algorithm_write` 写入 `algorithms/solver.py`：
 
 ```python
 def solve(scene, parameters, *, seed):
@@ -270,12 +272,13 @@ def solve(scene, parameters, *, seed):
     return allocation
 ```
 
-调用 `strategy_register`：
+一次调用 `experiment_run` 注册源码并提交实验：
 
 ```json
 {
   "strategy_id": "my_greedy",
-  "source_path": "solver.py",
+  "config_id": "default",
+  "source_path": "algorithms/solver.py",
   "description": "按可调整的处理单元顺序进行边际收益分配",
   "parameter_schema": {
     "type": "object",
@@ -289,7 +292,7 @@ def solve(scene, parameters, *, seed):
 }
 ```
 
-再调用 `experiment_run`，例如 `{"strategy_id":"my_greedy","config_id":"default","parameters":{"reverse_workers":true},"seed":42}`。动态求解器复用现有后台 Job、任务预算、取消、结果校验、评分和最终导出链路。只写代码或完成注册不会产生可采纳结果。
+后续只调参数时可省略源码注册字段，例如 `{"strategy_id":"my_greedy","config_id":"default","parameters":{"reverse_workers":true},"seed":42}`。动态求解器复用现有后台 Job、任务预算、取消、结果校验、评分和最终导出链路。只有完成独立校验的实验结果才参与最终导出。
 
 ## 模块索引
 

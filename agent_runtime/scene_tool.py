@@ -16,6 +16,7 @@ class SceneToolContext(ToolExecutionContext):
     deadline: float | None = None
     experiments: ExperimentRunner | None = None
     knowledge: KnowledgeService | None = None
+    baseline_experiment_id: str | None = None
 
 
 class QuerySceneTool(Tool):

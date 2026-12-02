@@ -39,3 +39,39 @@ def missing_parent_directories(path: Path, workspace_path: Path) -> list[Path]:
 
     missing.reverse()
     return missing
+
+
+def write_workspace_text(
+    path: Path,
+    workspace_path: Path,
+    content: str,
+    *,
+    overwrite: bool,
+) -> tuple[bool, list[Path], int]:
+    """Write UTF-8 text atomically, creating missing parents inside the workspace."""
+    existed = path.exists()
+    if existed and not overwrite:
+        raise ValueError(
+            "file already exists; use an edit tool or set overwrite=true"
+        )
+    directories = missing_parent_directories(path, workspace_path)
+    for directory in directories:
+        directory.mkdir()
+    data = content.encode("utf-8")
+    write_file_bytes(path, data)
+    return existed, directories, len(data)
+
+
+def replace_unique_text(path: Path, old_text: str, new_text: str) -> None:
+    """Replace one exact text occurrence, rejecting missing or repeated matches."""
+    content = path.read_bytes().decode("utf-8")
+    occurrences = content.count(old_text)
+    if occurrences == 0:
+        raise ValueError("old_text was not found in the file")
+    if occurrences > 1:
+        raise ValueError(
+            f"old_text appears {occurrences} times; it must be unique"
+        )
+    write_file_bytes(
+        path, content.replace(old_text, new_text, 1).encode("utf-8")
+    )

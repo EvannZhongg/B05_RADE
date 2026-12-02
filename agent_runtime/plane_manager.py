@@ -31,7 +31,8 @@ from .config import (
 )
 from .execution_plane import ExecutionPlane
 from .experiments import ExperimentRunner
-from .experiment_tools import ExperimentGetTool, ExperimentRunTool, StrategyListTool, StrategyRegisterTool
+from .algorithm_tools import AlgorithmEditTool, AlgorithmWriteTool
+from .experiment_tools import ExperimentRunTool
 from .instructions import load_runtime_instructions
 from .knowledge_tools import KnowledgeExplainTool, KnowledgeQueryTool, ReflectionProposeTool
 from .memory_summarizer import MemorySummarizer
@@ -117,7 +118,7 @@ class ExecutionPlaneManager:
             catalog = builtin_catalog()
             catalog = catalog.extend((
                 *mcp.wait_ready(cancellation), QuerySceneTool(),
-                StrategyListTool(), StrategyRegisterTool(), ExperimentRunTool(), ExperimentGetTool(),
+                AlgorithmWriteTool(), AlgorithmEditTool(), ExperimentRunTool(),
                 KnowledgeQueryTool(), ReflectionProposeTool(), KnowledgeExplainTool(),
             ))
             role_tools = {}

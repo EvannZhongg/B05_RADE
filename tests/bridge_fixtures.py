@@ -173,3 +173,15 @@ def open_session_message(
         "session_id": None,
         **extra,
     }
+
+
+def background_results(session):
+    """Read evaluated job messages actually delivered to the Agent."""
+    results = {}
+    for item in session.items:
+        if item.origin == "job_result":
+            for block in item.content.split("\n\n"):
+                header, payload = block.split("\nresult: ", 1)
+                job_id = header.split("job_id: ", 1)[1].splitlines()[0]
+                results[job_id] = json.loads(payload)["output"]
+    return results

@@ -11,13 +11,13 @@ import pytest
 from agent_core import JobManager, LLMResponse, Session, ToolCall, Workspace
 from agent_core.atomic import atomic_write_bytes
 from agent_core.tools import ToolSet
-from agent_runtime.experiment_tools import StrategyRegisterTool
+from agent_runtime.experiment_tools import ExperimentRunTool
 from agent_runtime.experiments import ExperimentRunner
 from agent_runtime.scene_input import prepare_scene_input
 from agent_runtime.scene_tool import SceneToolContext
 from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
 from rade_tasks.algorithms.registry import StrategyRegistry
-from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
+from tests.bridge_fixtures import BridgeTestCase, background_results, emitted, open_session_message
 
 
 CODE = '''from dataclasses import dataclass
@@ -113,13 +113,15 @@ def test_source_edits_reregistration_and_restore_preserve_submitted_versions(run
     {"unexpected": "field"},
 ])
 def test_bad_registration_returns_a_tool_error_without_changing_registration(run, change):
-    runner, _, session, _, _, files = run
+    runner, scene, session, _, jobs, files = run
     original = runner.strategies.register(registration())
     manifest = (files.path.parent / "strategies.json").read_bytes()
-    context = SceneToolContext(workspace=files, session=session, experiments=runner)
-    tools = ToolSet((StrategyRegisterTool(),), context)
-    result = tools.execute(ToolCall("register", "strategy_register", registration(**change)))
+    context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene,
+                               deadline=monotonic() + 30)
+    tools = ToolSet((ExperimentRunTool(),), context)
+    result = tools.execute(ToolCall("run", "experiment_run", {**registration(**change), "config_id": "default"}))
     assert result.error is not None
+    assert jobs.list() == ()
     assert (files.path.parent / "strategies.json").read_bytes() == manifest
     assert runner.strategies.discover()[-1] == original
 
@@ -170,6 +172,50 @@ def test_named_entrypoint_and_reregistered_profile_are_used_in_later_turn(run):
     assert runner.get(experiment)["metrics"]["expected_value"] == 17
 
 
+def test_single_tool_submission_registers_runs_and_preserves_earlier_code(run):
+    runner, scene, session, turn_id, jobs, files = run
+    context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene,
+                               deadline=monotonic() + 30)
+    tools = ToolSet((ExperimentRunTool(),), context)
+    arguments = {**registration(), "config_id": "default"}
+    first = tools.execute(ToolCall("first", "experiment_run", arguments))
+    assert first.error is None
+    jobs.wait_for_turn(turn_id)
+    first_id = first.output["experiment_id"]
+    assert runner.get(first_id)["metrics"]["expected_value"] == 10
+    files.resolve_path("solver.py").write_text(CODE.replace('parameters["task"]', '1'), encoding="utf-8")
+    second = tools.execute(ToolCall("second", "experiment_run", {
+        **arguments, "baseline_experiment_id": first_id,
+    }))
+    assert second.error is None
+    jobs.wait_for_turn(turn_id)
+    second_id = second.output["experiment_id"]
+    assert first.output["registration"]["version"] != second.output["registration"]["version"]
+    assert runner.get(first_id)["metrics"]["expected_value"] == 10
+    assert runner.get(second_id)["metrics"]["expected_value"] == 17
+    completed = {update.job_id: update.output for update in jobs.drain_updates(turn_id) if update.status == "completed"}
+    assert completed[second_id]["comparison"]["expected_value_delta"] == 7
+    assert completed[second_id]["version"] == second.output["registration"]["version"]
+    assert jobs.get(second_id).details["baseline_experiment_id"] == first_id
+
+
+@pytest.mark.parametrize("fields", [
+    {"description": "metadata without source"}, {"source_path": "solver.py"},
+    {"profiles": {}}, {"baseline_experiment_id": "unknown"}, {"unexpected": True},
+])
+def test_invalid_combined_submission_does_not_start_jobs(run, fields):
+    runner, scene, session, _, jobs, files = run
+    context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene,
+                               deadline=monotonic() + 30)
+    tools = ToolSet((ExperimentRunTool(),), context)
+    result = tools.execute(ToolCall("run", "experiment_run", {
+        "strategy_id": "authored", "config_id": "default", **fields,
+    }))
+    assert result.error is not None
+    assert jobs.list() == ()
+    assert not (files.path.parent / "strategies.json").exists()
+
+
 @pytest.mark.parametrize(("body", "status", "code"), [
     ("return [True, 0]", "invalid", "invalid_allocation"),
     ("raise RuntimeError('authored error')", "failed", "solver_failed"),
@@ -218,7 +264,7 @@ class TestAuthoredSolverBridge(BridgeTestCase):
             "scratch_workspace_root": str(root / "scratch"),
             "scene_task": {"baseline_strategy_id": "marginal_greedy"},
             "memory": {"enabled": False},
-            "main_agent": {"tools": {"write_file": True}},
+            "main_agent": {"tools": {}},
         })
         bridge.open_session(message)
         (root / "input" / "scene1_1.json").write_text(
@@ -226,15 +272,17 @@ class TestAuthoredSolverBridge(BridgeTestCase):
         )
         plane = bridge.host.planes.ensure(bridge.host.sessions)
         steps = [
-            ToolCall("write", "write_file", {"path": "solver.py", "content": CODE}),
-            ToolCall("register", "strategy_register", registration()),
+            ToolCall("write", "algorithm_write", {"path": "algorithms/solver.py", "content": CODE}),
             ToolCall("run", "experiment_run", {
+                **registration(source_path="algorithms/solver.py"),
                 "strategy_id": "authored", "config_id": "default", "parameters": {"task": 1}, "seed": 42,
             }),
         ]
 
         def respond(request, *_):
-            assert "strategy_register" in {tool.name for tool in request.tools}
+            names = {tool.name for tool in request.tools}
+            assert {"algorithm_write", "algorithm_edit", "experiment_run"} <= names
+            assert not {"shell", "write_file", "edit_file", "strategy_register", "strategy_list", "experiment_get"} & names
             if steps:
                 return LLMResponse(content=None, tool_calls=(steps.pop(0),))
             results = {
@@ -242,12 +290,14 @@ class TestAuthoredSolverBridge(BridgeTestCase):
                 for item in bridge.host.sessions.session.items if item.role == "tool"
             }
             assert all(result["ok"] for result in results.values()), results
-            if "get" not in results:
-                plane.jobs.wait_for_turn(bridge.host.sessions.session.current_turn_id)
-                return LLMResponse(content=None, tool_calls=(ToolCall("get", "experiment_get", {
-                    "experiment_id": results["run"]["output"]["experiment_id"],
-                }),))
-            assert results["get"]["output"]["metrics"]["expected_value"] == 17
+            assert len(results["run"]["output"]["registration"]["version"]) == 64
+            feedback = background_results(bridge.host.sessions.session)
+            experiment_id = results["run"]["output"]["experiment_id"]
+            if experiment_id not in feedback:
+                return LLMResponse(content="Waiting for evaluation")
+            assert feedback[experiment_id]["metrics"]["expected_value"] == 17
+            assert feedback[experiment_id]["comparison"]["expected_value_delta"] == 7
+            assert "task_metrics" not in feedback[experiment_id]
             return LLMResponse(content="Solver evaluated")
 
         with (

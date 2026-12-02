@@ -964,7 +964,7 @@ class InterruptedTurnTest(BridgeTestCase):
         user_message, = (message for message in request.messages if message.role == "user")
         self.assertIsInstance(user_message.content, str)
         features = json.loads(user_message.content)
-        self.assertEqual(set(features), {"filename", "source_path", "T", "W", "P", "V", "mode", "baseline", "objective"})
+        self.assertEqual(set(features), {"filename", "source_path", "T", "W", "P", "V", "mode", "baseline", "strategies", "objective"})
         self.assertEqual(features["filename"], "scene1_1.json")
         self.assertEqual(features["T"]["count"], 2)
         self.assertEqual(features["W"]["count"], 3)
@@ -2644,7 +2644,7 @@ class SubagentRoleStartTest(BridgeTestCase):
 
         self.assertEqual(
             [definition.name for definition in plane.agent._tools.definitions],
-            ["update_plan", "strategy_list", "strategy_register", "experiment_get"],
+            ["update_plan"],
         )
 
     def test_runtime_tools_are_registered_only_for_the_main_agent(self) -> None:

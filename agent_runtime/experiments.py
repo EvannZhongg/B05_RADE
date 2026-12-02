@@ -15,7 +15,7 @@ from agent_core.execution.process import CommandCancelled
 from agent_core.tools import JSONValue
 from rade_tasks.algorithms.base import Strategy, StrategyProfile
 from rade_tasks.execution import StrategyTimeout, execute_strategy
-from rade_tasks.experiments import ExperimentRecord, query_experiment
+from rade_tasks.experiments import ExperimentRecord, compare_experiment, query_experiment
 from rade_tasks.scene import SceneSnapshot
 
 from .scene_input import SceneInput
@@ -31,7 +31,19 @@ class ExperimentRunner:
     def submit(
         self, strategy_id: str, config_id: str, scene: SceneInput, turn_id: str, *, deadline: float,
         parameters: dict[str, object] | None = None, seed: int | None = None,
+        registration: dict | None = None, baseline_experiment_id: str | None = None,
     ) -> dict[str, JSONValue]:
+        baseline = self._record(baseline_experiment_id) if baseline_experiment_id is not None else None
+        if baseline is not None:
+            if baseline.scene_digest != scene.digest:
+                raise ValueError("Baseline and experiment must use the same scene snapshot")
+            if baseline.status != "completed" or not baseline.valid:
+                raise ValueError("Baseline must be a completed valid experiment")
+        registered = None
+        if registration is not None:
+            if registration.get("strategy_id") != strategy_id:
+                raise ValueError("Registration strategy_id must match the experiment")
+            registered = self.strategies.register(registration)
         strategy, profile = self.strategies.registry.resolve(
             strategy_id, config_id, parameters=parameters, seed=seed,
         )
@@ -39,7 +51,7 @@ class ExperimentRunner:
         result_ref = f"experiments/{uuid4().hex}/allocation.json"
         handle = self._jobs.submit(
             "experiment", turn_id,
-            lambda job: self._execute(job, strategy, profile, snapshot, result_ref, deadline),
+            lambda job: self._execute(job, strategy, config_id, profile, snapshot, result_ref, deadline, baseline),
             details={
                 "strategy_id": strategy_id,
                 "config_id": config_id,
@@ -50,14 +62,20 @@ class ExperimentRunner:
                 "timeout_seconds": str(profile.timeout_seconds),
                 "scene_digest": scene.digest,
                 "task_id": turn_id,
+                **({"baseline_experiment_id": baseline.experiment_id} if baseline is not None else {}),
             },
         )
-        return {"experiment_id": handle.job_id, "status": handle.status, "elapsed_seconds": 0.0}
+        submission = {"experiment_id": handle.job_id, "status": handle.status, "elapsed_seconds": 0.0}
+        if registered is not None:
+            submission["registration"] = registered
+        return submission
 
     def _execute(
-        self, job: JobContext, strategy: Strategy, profile: StrategyProfile, scene: SceneSnapshot,
+        self, job: JobContext, strategy: Strategy, config_id: str, profile: StrategyProfile, scene: SceneSnapshot,
         result_ref: str, deadline: float,
+        baseline: ExperimentRecord | None = None,
     ) -> JobResult:
+        started_at = monotonic()
         with TemporaryDirectory(prefix="RADE-experiment-") as directory:
             executor = HostCommandExecutor(Path(directory))
             result = execute_strategy(
@@ -79,10 +97,20 @@ class ExperimentRunner:
             summary["valid"] = False
         if result.diagnostic is not None:
             summary["diagnostic"] = result.diagnostic
+        if baseline is not None:
+            summary["comparison"] = compare_experiment(result.metrics, result.task_metrics, baseline)
         return JobResult(
             output={
-                "status": result.status,
-                "next": "Use experiment_get with the job ID to inspect the evaluation.",
+                "strategy_id": strategy.strategy_id,
+                "version": strategy.version,
+                "entrypoint": strategy.entrypoint,
+                "config_id": config_id,
+                "parameters": profile.parameters,
+                "seed": profile.seed,
+                "timeout_seconds": profile.timeout_seconds,
+                "elapsed_seconds": monotonic() - started_at,
+                "valid": None, "metrics": None, "diagnostic": None, "result_ref": None,
+                **{key: value for key, value in summary.items() if key not in {"task_metrics", "allocation_digest"}},
             },
             result_summary=summary,
         )

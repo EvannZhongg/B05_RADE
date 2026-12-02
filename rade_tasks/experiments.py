@@ -41,24 +41,44 @@ def query_experiment(
     baseline = lookup(baseline_experiment_id)
     if baseline.scene_digest != experiment.scene_digest:
         raise ValueError("Baseline and experiment must use the same scene snapshot")
-    score = experiment.metrics["expected_value"] if experiment.metrics is not None else None
+    result["comparison"] = compare_experiment(experiment.metrics, experiment.task_metrics, baseline, detailed=True)
+    return result
+
+
+def compare_experiment(
+    metrics: dict | None, task_metrics: list[dict] | None, baseline: ExperimentRecord, *, detailed: bool = False,
+) -> dict:
+    """Compare evaluated evidence, bounding task feedback for the normal Agent loop."""
+    score = metrics["expected_value"] if metrics is not None else None
     baseline_score = baseline.metrics["expected_value"] if baseline.metrics is not None else None
-    result["comparison"] = {
-        "baseline_experiment_id": baseline_experiment_id,
+    result = {
+        "baseline_experiment_id": baseline.experiment_id,
         "baseline_status": baseline.status,
         "baseline_expected_value": baseline_score,
         "expected_value_delta": (
             score - baseline_score if score is not None and baseline_score is not None else None
         ),
-        "task_deltas": [
-            {
-                "task_index": task["task_index"],
-                "baseline_expected_value": reference["expected_value"],
-                "expected_value": task["expected_value"],
-                "expected_value_delta": task["expected_value"] - reference["expected_value"],
-                "assigned_workers_delta": task["assigned_workers"] - reference["assigned_workers"],
-            }
-            for task, reference in zip(experiment.task_metrics, baseline.task_metrics)
-        ] if experiment.task_metrics is not None and baseline.task_metrics is not None else None,
     }
+    deltas = [
+        {
+            "task_index": task["task_index"],
+            "baseline_expected_value": reference["expected_value"],
+            "expected_value": task["expected_value"],
+            "expected_value_delta": task["expected_value"] - reference["expected_value"],
+            "assigned_workers_delta": task["assigned_workers"] - reference["assigned_workers"],
+        }
+        for task, reference in zip(task_metrics, baseline.task_metrics)
+    ] if task_metrics is not None and baseline.task_metrics is not None else None
+    if detailed:
+        result["task_deltas"] = deltas
+    elif deltas is not None:
+        improvements = sorted((task for task in deltas if task["expected_value_delta"] > 0),
+                              key=lambda task: (-task["expected_value_delta"], task["task_index"]))
+        regressions = sorted((task for task in deltas if task["expected_value_delta"] < 0),
+                             key=lambda task: (task["expected_value_delta"], task["task_index"]))
+        result.update(
+            improved_task_count=len(improvements), regressed_task_count=len(regressions),
+            unchanged_task_count=len(deltas) - len(improvements) - len(regressions),
+            top_improvements=improvements[:5], top_regressions=regressions[:5],
+        )
     return result

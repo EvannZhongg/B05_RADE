@@ -23,11 +23,11 @@
     "tools": {
       "read_file": true,
       "apply_patch": false,
-      "edit_file": true,
-      "write_file": true,
+      "edit_file": false,
+      "write_file": false,
       "search_files": false,
       "list_directory": true,
-      "shell": true,
+      "shell": false,
       "subagent": true,
       "job_control": true
     }

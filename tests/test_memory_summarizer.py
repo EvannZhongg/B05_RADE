@@ -145,6 +145,24 @@ def test_read_unknown_run_does_not_create_database(tmp_path):
     assert not path.exists()
 
 
+def test_full_task_metrics_are_archived_but_excluded_from_summary_model(archive):
+    path, ids = archive
+    metrics = [{"task_index": i, "expected_value": i} for i in range(500)]
+    with sqlite3.connect(path) as db:
+        document_id = _add_document(db, "run-a", "experiment", json.dumps({
+            "metrics": {"expected_value": 100}, "task_metrics": metrics,
+        }))
+        _add_event(db, "run-a", "job_completed", {
+            "result_summary": {"metrics": {"expected_value": 100}, "task_metrics": metrics},
+        })
+    provider = _provider(_memory("raw_document", ids["experiment"]))
+    assert MemorySummarizer(provider).summarize(path, "run-a").status == "completed"
+    assert "task_metrics" not in provider.requests[0].messages[0].content
+    evidence = load_scene_evidence(path, "run-a")
+    document = next(item for item in evidence.items if item.source_id == document_id)
+    assert len(json.loads(document.content)["task_metrics"]) == 500
+
+
 def test_model_input_filters_reasoning_paths_and_secrets(archive):
     path, ids = archive
     provider = _provider(_memory("raw_document", ids["scene"]))

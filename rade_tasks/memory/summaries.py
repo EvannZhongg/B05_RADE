@@ -21,7 +21,7 @@ OUTPUT_VALIDATOR = Draft202012Validator(SUMMARY_SCHEMA)
 EVENT_TYPES = {"application_scene_task", "job_submitted", "job_started", "job_completed",
                "job_failed", "job_cancelled", "job_interrupted", "tool_started",
                "tool_completed", "tool_failed", "tool_cancelled"}
-TOOLS = {"strategy_list", "experiment_run", "experiment_get", "knowledge_query",
+TOOLS = {"algorithm_write", "algorithm_edit", "experiment_run", "knowledge_query",
          "knowledge_explain", "reflection_propose"}
 
 

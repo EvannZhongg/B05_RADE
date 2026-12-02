@@ -1,6 +1,6 @@
 from ..base import JSONValue, Tool, ToolDefinition
 from ..context import ToolExecutionContext
-from ..files import missing_parent_directories, write_file_bytes
+from ..files import write_workspace_text
 from ...path_utils import path_for_comparison
 
 
@@ -58,21 +58,9 @@ class WriteFileTool(Tool):
 
         workspace = context.workspace
         file_path = workspace.resolve_path(path)
-        existed = file_path.exists()
-        if existed and not overwrite:
-            raise ValueError(
-                "file already exists; use edit_file, or explicitly set overwrite=true"
-            )
-
-        missing_parent_dirs = missing_parent_directories(
-            file_path,
-            workspace.path,
+        existed, created_parent_dirs, bytes_written = write_workspace_text(
+            file_path, workspace.path, content, overwrite=overwrite
         )
-        for directory in missing_parent_dirs:
-            directory.mkdir()
-
-        data = content.encode("utf-8")
-        write_file_bytes(file_path, data)
 
         workspace_path = path_for_comparison(workspace.path)
         return {
@@ -84,7 +72,7 @@ class WriteFileTool(Tool):
                 path_for_comparison(directory)
                 .relative_to(workspace_path)
                 .as_posix()
-                for directory in missing_parent_dirs
+                for directory in created_parent_dirs
             ],
-            "bytes_written": len(data),
+            "bytes_written": bytes_written,
         }

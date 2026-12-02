@@ -28,8 +28,9 @@ solve(scene, parameters, *, seed) -> list[int | None]
 ## 注册策略
 
 `registry.py` 的 `StrategyRegistry.register` 负责统一校验和注册，内置声明在 `builtin.py`。
-Agent 可先用 `write_file` 或 `shell` 编写独立 Python 求解器，再用 `strategy_register`
-在当前 run 注册并持久化代码快照、参数 Schema 和配置。动态求解器与内置策略使用
+Agent 使用 `algorithm_write` / `algorithm_edit` 编写 `algorithms/` 下的独立 Python 求解器，
+再在 `experiment_run` 中提供 `source_path`、描述、参数 Schema 和 profiles，一次完成注册与实验提交。
+源码以 SHA-256 快照持久化到当前 run。动态求解器与内置策略使用
 相同的 `Solver` 签名和实验执行链路，支持参数覆盖及代码修改后重新注册。
 注册随同一 run 恢复，不会自动成为其他 run 的策略；完整示例见
 [Runtime 算法实验](../../agent_runtime/README.md#算法实验)。
@@ -54,8 +55,8 @@ Agent 可先用 `write_file` 或 `shell` 编写独立 Python 求解器，再用 
 
 ## 使用
 
-运行中的 Agent 可通过 `strategy_list` 发现策略，使用 `experiment_run`
-提交 `strategy_id` 和对应的 `config_id`，再通过 `experiment_get` 读取评估结果。
+场景任务初始化时将策略目录注入 Prompt。Agent 使用 `experiment_run`
+提交 `strategy_id` 和对应的 `config_id`，Job 完成消息直接返回评估与基线对照，无需查询。
 每次实验的实际超时取配置上限与场景剩余预算的较小值。
 最小费用流构建稠密残量网络，开销通常较大，因此配置了较长的求解上限。
 `experiment_run` 可传 `parameters` 和 `seed` 测试调整；参数覆盖 profile 的同名字段，
@@ -67,8 +68,8 @@ Agent 可先用 `write_file` 或 `shell` 编写独立 Python 求解器，再用 
 给出结构化原因。默认计算总价值、已分配/空闲单元数及覆盖数；
 `evaluate(..., detailed=True)` 额外计算全部 `task_metrics` 与贡献升序的正价值任务
 `weakest_tasks`（最多 5 个）。详细模式只在实验结果边界调用，局部搜索的目标复算不做
-候选矩阵统计和任务排序。`experiment_get` 默认返回摘要，指定基线时返回所有逐任务差值；
-完整任务指标保存在实验记录中。诊断字段及知识复测契约见 [Runtime 算法实验](../../agent_runtime/README.md#算法实验)。
+候选矩阵统计和任务排序。正常完成消息仅返回摘要及改善/退化各最多 5 项；
+完整任务指标保存在 `result_summary` 中，不进入完成消息。诊断字段及知识复测契约见 [Runtime 算法实验](../../agent_runtime/README.md#算法实验)。
 
 也可以在仓库根目录直接调用：
 
@@ -121,7 +122,7 @@ print(evaluate(scene, allocation))
 
 默认关闭反思运行交付 `multi_round_hungarian/default`。开启反思后，Agent 可查询知识、
 运行 `hungarian_local_search/fast`，比较当前基线；有进一步收益假设及剩余预算时运行
-`thorough`。`experiment_get` 的比较结果经 `reflection_propose` 校验后进入已有知识库，
+`thorough`。实验对照证据经 `reflection_propose` 校验后进入已有知识库，
 服务端对本次有效实验复算并选择最大目标值导出。无需新增执行或采纳通道。
 若需要完整的“行序贪心 → 匹配 → 邻域改进”对照，可另运行 `marginal_greedy/default`；
 正式默认基线已是匹配。算法本身不会自动产生反思结论或专家评分。

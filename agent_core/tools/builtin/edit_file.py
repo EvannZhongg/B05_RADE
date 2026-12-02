@@ -1,6 +1,6 @@
 from ..base import JSONValue, Tool, ToolDefinition
 from ..context import ToolExecutionContext
-from ..files import write_file_bytes
+from ..files import replace_unique_text
 from ...path_utils import path_for_comparison
 
 
@@ -58,19 +58,7 @@ class EditFileTool(Tool):
 
         workspace = context.workspace
         file_path = workspace.resolve_path(path)
-        content = file_path.read_bytes().decode("utf-8")
-        occurrences = content.count(old_text)
-        if occurrences == 0:
-            raise ValueError("old_text was not found in the file")
-        if occurrences > 1:
-            raise ValueError(
-                f"old_text appears {occurrences} times; it must be unique"
-            )
-
-        write_file_bytes(
-            file_path,
-            content.replace(old_text, new_text, 1).encode("utf-8")
-        )
+        replace_unique_text(file_path, old_text, new_text)
         return {
             "path": path_for_comparison(file_path).relative_to(
                 path_for_comparison(workspace.path)

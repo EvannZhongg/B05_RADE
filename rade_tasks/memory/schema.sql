@@ -3,6 +3,7 @@ CREATE TABLE scene_runs (
     session_id TEXT NOT NULL,
     scene_digest TEXT,
     scene_filename TEXT,
+    scene_scope_json TEXT CHECK (scene_scope_json IS NULL OR json_valid(scene_scope_json)),
     mode TEXT CHECK (mode IN ('rethink', 'norethink')),
     status TEXT CHECK (status IN ('running', 'completed', 'failed', 'timed_out', 'cancelled', 'interrupted')),
     baseline_experiment_id TEXT,
@@ -46,32 +47,6 @@ CREATE TABLE raw_documents (
 );
 CREATE INDEX raw_documents_run ON raw_documents (scene_run_id);
 CREATE INDEX raw_documents_hash ON raw_documents (content_hash);
-
-CREATE TABLE graph_entities (
-    entity_id TEXT PRIMARY KEY,
-    entity_type TEXT NOT NULL CHECK (entity_type IN (
-        'Scenario', 'Problem', 'Cause', 'Strategy', 'Experiment', 'Outcome', 'Experience'
-    )),
-    name TEXT NOT NULL,
-    description TEXT,
-    canonical_key TEXT,
-    properties_json TEXT NOT NULL CHECK (json_valid(properties_json)),
-    created_at TEXT NOT NULL
-);
-CREATE INDEX graph_entities_type_key ON graph_entities (entity_type, canonical_key);
-
-CREATE TABLE graph_relations (
-    relation_id TEXT PRIMARY KEY,
-    source_entity_id TEXT NOT NULL REFERENCES graph_entities (entity_id),
-    target_entity_id TEXT NOT NULL REFERENCES graph_entities (entity_id),
-    relation_type TEXT NOT NULL,
-    confidence REAL CHECK (confidence IS NULL OR confidence BETWEEN 0 AND 1),
-    status TEXT NOT NULL CHECK (status IN ('hypothesis', 'observed', 'validated', 'rejected')),
-    properties_json TEXT NOT NULL CHECK (json_valid(properties_json)),
-    created_at TEXT NOT NULL
-);
-CREATE INDEX graph_relations_source ON graph_relations (source_entity_id);
-CREATE INDEX graph_relations_target ON graph_relations (target_entity_id);
 
 CREATE TABLE knowledge_evidence (
     evidence_id TEXT PRIMARY KEY,

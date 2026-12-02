@@ -62,7 +62,7 @@ def test_verified_reflections_are_persisted_deduplicated_and_versioned(tmp_path)
 
     proposal, source, scene, records = comparison((10, 9), "second")
     knowledge_id = first["knowledge_id"]
-    entry, = service.query(scene)
+    entry, = service.search(scene)["knowledge"]
     assert entry["knowledge_id"] == knowledge_id
     assert entry["version"] == 1
     assert service.explain(knowledge_id)["recent_evidence"] == [first]
@@ -77,7 +77,7 @@ def test_verified_reflections_are_persisted_deduplicated_and_versioned(tmp_path)
         replace(proposal, expected_value_effect="unchanged"), source, scene, records.__getitem__,
     )
     assert conflicting["status"] == "verified"
-    assert service.query(scene) == []
+    assert service.search(scene)["knowledge"] == []
     latest = service.explain(knowledge_id)
     assert latest["status"] == "conflicted"
     assert latest["version"] == 3
@@ -91,7 +91,7 @@ def test_query_transfers_between_scales_and_preserves_structural_filters(tmp_pat
     proposal, source, small, records = comparison((10, 10), "small", workers=50, tasks=20)
     first = service.propose(proposal, source, small, records.__getitem__)
     _, _, large, _ = comparison((10, 9), "large", workers=500, tasks=200)
-    transferred, = service.query(large)
+    transferred, = service.search(large)["knowledge"]
     assert transferred["knowledge_id"] == first["knowledge_id"]
     assert transferred["scope"]["task_scale"] == "small"
 
@@ -99,19 +99,19 @@ def test_query_transfers_between_scales_and_preserves_structural_filters(tmp_pat
     proposal, source, large, records = comparison((10, 0), "large", workers=500, tasks=200)
     local = service.propose(replace(proposal, expected_value_effect="unchanged"), source, large, records.__getitem__)
     assert local["knowledge_id"] != first["knowledge_id"]
-    assert [entry["knowledge_id"] for entry in service.query(large)] == [local["knowledge_id"]]
-    assert [entry["knowledge_id"] for entry in service.query(small)] == [first["knowledge_id"]]
+    assert [entry["knowledge_id"] for entry in service.search(large)["knowledge"]] == [local["knowledge_id"]]
+    assert [entry["knowledge_id"] for entry in service.search(small)["knowledge"]] == [first["knowledge_id"]]
 
     sparse = SceneState(json.dumps({"P": [[0] * 200] * 500, "v": [10] * 200}))
     _, _, below_capacity, _ = comparison((10, 10), "fewer-workers", workers=100, tasks=200)
-    assert service.query(sparse) == []
-    assert service.query(below_capacity) == []
+    assert service.search(sparse)["knowledge"] == []
+    assert service.search(below_capacity)["knowledge"] == []
 
     proposal, source, large, records = comparison((10, 8), "conflict", workers=500, tasks=200)
     service.propose(proposal, source, large, records.__getitem__)
     assert service.explain(local["knowledge_id"])["status"] == "conflicted"
-    assert service.query(large) == []
-    assert [entry["knowledge_id"] for entry in service.query(small)] == [first["knowledge_id"]]
+    assert service.search(large)["knowledge"] == []
+    assert [entry["knowledge_id"] for entry in service.search(small)["knowledge"]] == [first["knowledge_id"]]
 
 
 def test_query_ranks_local_scale_before_more_frequent_transferred_evidence(tmp_path):
@@ -126,11 +126,11 @@ def test_query_ranks_local_scale_before_more_frequent_transferred_evidence(tmp_p
         key: (replace(record, version="2.0"), allocation) for key, (record, allocation) in records.items()
     }
     local = service.propose(proposal, source, large, records.__getitem__)
-    assert [entry["knowledge_id"] for entry in service.query(large)] == [
+    assert [entry["knowledge_id"] for entry in service.search(large)["knowledge"]] == [
         local["knowledge_id"], transfer["knowledge_id"],
     ]
-    assert [entry["knowledge_id"] for entry in service.query(large, limit=1)] == [local["knowledge_id"]]
-    assert [entry["knowledge_id"] for entry in service.query(small)] == [
+    assert [entry["knowledge_id"] for entry in service.search(large, limit=1)["knowledge"]] == [local["knowledge_id"]]
+    assert [entry["knowledge_id"] for entry in service.search(small)["knowledge"]] == [
         transfer["knowledge_id"], local["knowledge_id"],
     ]
 
@@ -153,7 +153,7 @@ def test_invalid_evidence_never_promotes_knowledge(tmp_path, record_changes, all
     assert result["status"] == "rejected"
     assert reason in result["reason"]
     assert service.explain(result["reflection_id"]) == result
-    assert service.query(scene) == []
+    assert service.search(scene)["knowledge"] == []
 
 
 def test_concurrent_writers_create_one_revision_per_observation(tmp_path):

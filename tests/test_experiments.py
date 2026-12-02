@@ -1,6 +1,8 @@
 import json
 import os
+import sqlite3
 import tempfile
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep
@@ -20,6 +22,7 @@ from rade_tasks.knowledge import KnowledgeService, ReflectionProposal, Reflectio
 from rade_tasks.results import select_result
 from rade_tasks.scene import SceneState
 from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
+from test_memory_summarizer import _memory
 
 
 @pytest.fixture
@@ -263,7 +266,7 @@ def test_hungarian_local_improvement_is_compared_adopted_and_retained_as_knowled
         scene.state, runner.evidence,
     )
     assert reflection["status"] == "verified", reflection
-    knowledge, = service.query(scene.state)
+    knowledge, = service.search(scene.state)["knowledge"]
     assert {knowledge[key]["strategy_id"] for key in ("reference", "alternative")} == {
         "multi_round_hungarian", "hungarian_local_search",
     }
@@ -316,7 +319,12 @@ class TestExperimentBridge(BridgeTestCase):
         source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
 
         def respond(request, *_):
+            if not request.tools:
+                evidence = json.loads(request.messages[0].content)["evidence"]
+                document = next(item for item in evidence if item["evidence_type"] == "reflection")
+                return LLMResponse(json.dumps({"memories": [_memory("raw_document", document["source_id"])]}))
             names = {tool.name for tool in request.tools}
+            self.assertNotIn("remember", names)
             self.assertTrue({
                 "strategy_list", "experiment_run", "experiment_get", "read_file",
                 "knowledge_query", "reflection_propose", "knowledge_explain",
@@ -442,7 +450,10 @@ class TestExperimentBridge(BridgeTestCase):
         assert json.loads(output_path.read_text(encoding="utf-8")) == {"allocation": [1, 0]}
 
         restored = bridge.host.sessions.store.load(session.session_id)
-        assert restored.journal[-1].payload == result
+        assert next(event.payload for event in reversed(restored.journal)
+                    if event.event_type == "application_scene_task") == result
+        assert restored.journal[-1].event_type == "memory_completed"
+        assert restored.journal[-1].payload["status"] == "completed"
         jobs = JobManager(restored)
         self.addCleanup(jobs.close)
         runner = ExperimentRunner((), jobs, plane.files)
@@ -456,6 +467,8 @@ class TestExperimentBridge(BridgeTestCase):
         assert other_session.session_id != session.session_id
 
         def reuse_knowledge(_request, *_):
+            if not _request.tools:
+                return LLMResponse('{"memories":[]}')
             results = {
                 item.tool_call_id: json.loads(item.content)["output"]
                 for item in other_session.items if item.role == "tool"
@@ -464,6 +477,14 @@ class TestExperimentBridge(BridgeTestCase):
                 return LLMResponse(content=None, tool_calls=(ToolCall("query", "knowledge_query", {}),))
             knowledge, = results["query"]["knowledge"]
             assert knowledge["knowledge_id"] == reflection["knowledge_id"]
+            memory, = results["query"]["memories"]
+            assert memory["status"] == "candidate"
+            if "memory-explain" not in results:
+                return LLMResponse(tool_calls=(ToolCall(
+                    "memory-explain", "knowledge_explain", {"id": memory["memory_id"]},
+                ),), content=None)
+            assert results["memory-explain"]["source_scene_run_id"] == result["task_id"]
+            assert results["memory-explain"]["evidence"][0]["available"] is True
             if "explain" not in results:
                 return LLMResponse(content=None, tool_calls=(ToolCall(
                     "explain", "knowledge_explain", {"id": knowledge["knowledge_id"], "version": 1},
@@ -512,7 +533,10 @@ class TestSceneModes(BridgeTestCase):
         assert Path(task["output_path"]) == output
         assert json.loads(output.read_text(encoding="utf-8")) == {"allocation": [0, 1]}
         assert not (root / "output" / "rethink").exists()
-        assert not (root / "knowledge.sqlite3").exists()
+        with closing(sqlite3.connect(root / "knowledge.sqlite3")) as db:
+            assert db.execute("SELECT mode FROM scene_runs").fetchone()[0] == "norethink"
+            assert db.execute("SELECT COUNT(*) FROM summary_runs").fetchone()[0] == 0
+            assert db.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 0
         session = bridge.host.sessions.session
         assert len(session.jobs) == 1
         assert not session.turns

@@ -14,6 +14,7 @@ class LLMRequest:
     messages: tuple[Message, ...]
     tools: tuple[ToolDefinition, ...] = ()
     max_generation_tokens: int | None = None
+    response_schema: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)

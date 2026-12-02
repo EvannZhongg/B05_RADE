@@ -39,6 +39,7 @@ from .experiments import ExperimentRunner
 from .experiment_tools import ExperimentGetTool, ExperimentRunTool, StrategyListTool
 from .instructions import load_runtime_instructions
 from .knowledge_tools import KnowledgeExplainTool, KnowledgeQueryTool, ReflectionProposeTool
+from .memory_summarizer import MemorySummarizer
 from .plugins import PluginAgent, PluginManager
 from .role_tools import resolve_role_tools
 from .scene_tool import QuerySceneTool, SceneToolContext
@@ -271,6 +272,8 @@ class ExecutionPlaneManager:
                 context=context,
             )
             plane.memory = memory
+            if agent_config.memory.enabled:
+                plane.scene_memory = MemorySummarizer(main_provider)
             plane.agent = agent
             plane.tool_context = context
             plane.context_window = agent.context_window()

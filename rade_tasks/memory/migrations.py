@@ -4,14 +4,14 @@ import sqlite3
 from importlib.resources import files
 from pathlib import Path
 
-from .database import connect_database
+from .database import transaction
 
 
 SCHEMA_VERSION = 1
 
 
 def _read_schema() -> str:
-    return files("rade_memory").joinpath("schema.sql").read_text(encoding="utf-8")
+    return files("rade_tasks.memory").joinpath("schema.sql").read_text(encoding="utf-8")
 
 
 def _statements(script: str):
@@ -31,9 +31,7 @@ def initialize_database(path: Path) -> None:
     Existing reflection tables remain under KnowledgeService's lazy setup.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    connection = connect_database(path)
-    try:
-        connection.execute("BEGIN IMMEDIATE")
+    with transaction(path) as connection:
         exists = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
         ).fetchone()
@@ -45,12 +43,6 @@ def initialize_database(path: Path) -> None:
             for statement in _statements(_read_schema()):
                 connection.execute(statement)
             connection.execute("INSERT INTO schema_version (id, version) VALUES (1, ?)", (SCHEMA_VERSION,))
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
 
 
 def current_schema_version(path: Path) -> int | None:

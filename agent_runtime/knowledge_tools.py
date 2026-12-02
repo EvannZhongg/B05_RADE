@@ -24,25 +24,28 @@ class KnowledgeQueryTool(_KnowledgeTool):
         return ToolDefinition(
             name=self.name,
             description=(
-                "Find verified strategy profile comparisons for scenes in the same worker capacity and "
+                "Search verified strategy comparisons and evidence-linked candidate experience for scenes in the same worker capacity and "
                 "candidate density categories. Same-scale evidence ranks first. Comparisons from the other "
                 "task scale are candidates for testing on the current scene. Observations describe the "
                 "effect of the alternative relative to the reference. Reuse the returned configuration's "
-                "parameters and seed along with strategy_id and config_id when testing it."
+                "parameters and seed along with strategy_id and config_id when testing it. "
+                "Memories are unvalidated hypotheses, including failure lessons; test them with current-scene experiments. "
+                "The optional query searches candidate memory text; omit it for structural scene matching."
             ),
             parameters={
                 "type": "object",
-                "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 20}},
+                "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                               "query": {"type": "string", "maxLength": 500}},
                 "additionalProperties": False,
             },
         )
 
     def execute(self, arguments: dict[str, JSONValue], context: ToolExecutionContext) -> JSONValue:
         assert isinstance(context, SceneToolContext) and context.knowledge is not None and context.scene is not None
-        if arguments.keys() - {"limit"}:
-            raise ValueError("knowledge_query accepts only limit")
+        if arguments.keys() - {"limit", "query"}:
+            raise ValueError("knowledge_query accepts only limit and query")
         limit = cast(int, arguments.get("limit", 5))
-        return {"knowledge": context.knowledge.query(context.scene.state, limit=limit)}
+        return context.knowledge.search(context.scene.state, query=arguments.get("query", ""), limit=limit)
 
 
 class ReflectionProposeTool(_KnowledgeTool):
@@ -93,7 +96,7 @@ class KnowledgeExplainTool(_KnowledgeTool):
     def definition(self, context: ToolExecutionContext) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
-            description="Inspect a knowledge revision or reflection, its validation status and source experiments.",
+            description="Inspect a knowledge revision, reflection or candidate memory, its status and source evidence IDs.",
             parameters={
                 "type": "object",
                 "properties": {

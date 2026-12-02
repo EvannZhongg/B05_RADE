@@ -1,9 +1,11 @@
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +54,7 @@ from agent_core.session_paths import session_directory
 from agent_core.projection import project_context_units
 from agent_core.tools.config import ROLE_TOOL_NAMES, TOOL_NAMES
 from agent_runtime.host import RuntimeHost
+from rade_tasks.memory.summaries import SummaryResult
 from agent_runtime.execution_plane import ExecutionPlane
 from interfaces.bridge.protocol import (
     attachment_replaced_message,
@@ -810,22 +813,6 @@ class SuccessfulAgent:
         return AgentRunResult("done")
 
 
-class MemorySpy:
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    def begin_turn(self) -> None:
-        self.calls.append("begin")
-
-    def discard_pending(self) -> None:
-        self.calls.append("discard")
-
-    def reconcile_pending(self, *, check_cancelled) -> bool:
-        check_cancelled()
-        self.calls.append("reconcile")
-        return True
-
-
 class InterruptedTurnTest(BridgeTestCase):
     """A turn keeps the transcript it produced before it ended early."""
 
@@ -883,7 +870,6 @@ class InterruptedTurnTest(BridgeTestCase):
                                      has_tool_calls=False)
         self.session.finish_turn("completed")
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
-        plane.memory = MemorySpy()
         emit = self.bridge.emit
 
         def check_model_completion(type, **fields):
@@ -976,8 +962,8 @@ class InterruptedTurnTest(BridgeTestCase):
                 "scene_input": "scene1_2.json",
             })
 
-        stream.assert_called_once()
-        request = stream.call_args.args[0]
+        self.assertEqual(stream.call_count, 2)
+        request = stream.call_args_list[0].args[0]
         user_message, = (message for message in request.messages if message.role == "user")
         self.assertIsInstance(user_message.content, str)
         features = json.loads(user_message.content)
@@ -1030,6 +1016,8 @@ class InterruptedTurnTest(BridgeTestCase):
         requests = []
 
         def respond(request, *_):
+            if not request.tools:
+                return LLMResponse('{"memories":[]}')
             requests.append(request)
             if len(requests) == 1:
                 first.unlink()
@@ -1063,7 +1051,6 @@ class InterruptedTurnTest(BridgeTestCase):
 
     def test_compression_cache_usage_is_persisted_pushed_and_restored(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
-        plane.memory = MemorySpy()
         for index in range(8):
             self.session.add_item("user", f"request {index}")
             self.session.add_item("assistant", f"answer {index}")
@@ -1116,8 +1103,7 @@ class InterruptedTurnTest(BridgeTestCase):
 
     def test_stores_a_cancelled_turn(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
-        memory = MemorySpy()
-        plane.memory = memory
+        summarize = self.enterContext(patch.object(plane.scene_memory, "summarize"))
         plane.agent = ScriptedAgent(
             self.session,
             tail=(Message(role="assistant", content="half an answer"),),
@@ -1129,22 +1115,25 @@ class InterruptedTurnTest(BridgeTestCase):
         self.assertEqual(messages[-2]["type"], "runtime_state")
         self.assertEqual(messages[-2]["phase"], "idle")
         self.assertEqual(messages[-1]["type"], "scene_task_cancelled")
-        self.assertEqual(memory.calls, ["begin", "discard"])
+        summarize.assert_not_called()
         self.assertEqual(
             [json.loads(message.content)["filename"] if message.role == "user" else message.content
              for message in self.stored_items()],
             ["scene1_1.json", "half an answer"],
         )
 
-    def test_reconciles_memory_only_after_a_successful_turn(self) -> None:
+    def test_summarizes_scene_evidence_only_after_successful_export(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
-        memory = MemorySpy()
-        plane.memory = memory
         plane.agent = SuccessfulAgent(self.session)
-
-        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
-
-        self.assertEqual(memory.calls, ["begin", "reconcile"])
+        with (
+            patch.object(plane.provider, "count_input_tokens", return_value=1),
+            patch.object(plane.provider, "stream_cancellable", return_value=LLMResponse('{"memories":[]}')),
+        ):
+            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
+        with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT status FROM summary_runs").fetchone()[0], "completed")
+            self.assertEqual(db.execute("SELECT status FROM scene_runs").fetchone()[0], "completed")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM raw_documents WHERE document_type = 'final_result'").fetchone()[0], 1)
         messages = emitted(self.stdout)
         self.assertEqual(messages[-2]["type"], "runtime_state")
         self.assertEqual(messages[-2]["phase"], "idle")
@@ -1248,11 +1237,8 @@ class InterruptedTurnTest(BridgeTestCase):
         def respond(request, _text, _reasoning, check_cancelled):
             nonlocal elapsed
             if request.tools:
-                if any(message.role == "tool" for message in request.messages):
-                    return LLMResponse(content="Done")
-                return LLMResponse(content=None, tool_calls=(ToolCall(
-                    "memory", "remember", {"kind": "fact", "content": "A fact."},
-                ),))
+                self.assertNotIn("remember", [tool.name for tool in request.tools])
+                return LLMResponse(content="Done")
             self.assertTrue(output.exists())
             elapsed = 5
             check_cancelled()
@@ -1268,35 +1254,36 @@ class InterruptedTurnTest(BridgeTestCase):
         terminal = emitted(self.stdout)[-1]
         self.assertEqual(terminal["type"], "scene_task_completed")
         self.assertEqual(terminal["runtime"]["runtime_warnings"], [
-            "Scene task budget expired during long-term memory update",
+            "Scene task budget expired during experience summary",
         ])
         memory_call, = [event for event in self.session.journal if event.event_type == "memory_completed"]
         self.assertEqual(memory_call.payload["status"], "cancelled")
         self.assertEqual(plane.memory.store.load(self.session_id), MemoryDocument())
 
-    def test_discards_memory_candidates_when_a_turn_fails(self) -> None:
+    def test_failed_turn_archives_evidence_without_summary(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
-        memory = MemorySpy()
-        plane.memory = memory
+        summarize = self.enterContext(patch.object(plane.scene_memory, "summarize"))
         plane.agent = FailingAgent(self.session)
 
         self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
 
-        self.assertEqual(memory.calls, ["begin", "discard"])
+        summarize.assert_not_called()
+        with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT status FROM scene_runs").fetchone()[0], "failed")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM raw_documents WHERE document_type = 'error'").fetchone()[0], 1)
 
     def test_memory_warning_is_published_with_turn_completion(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         plane.agent = SuccessfulAgent(self.session)
-        plane.memory = MemorySpy()
         start = len(emitted(self.stdout))
 
-        with patch.object(plane.memory, "reconcile_pending", side_effect=OSError("write failed")):
+        with patch.object(plane.scene_memory, "summarize", return_value=SummaryResult("failed", "task", error="write failed")):
             self.bridge.run_scene_task({"turn_id": "memory-warning", "scene_input": "scene1_1.json"})
 
         messages = emitted(self.stdout)[start:]
         phases = [message for message in messages if message["type"] == "runtime_state"]
         self.assertEqual([message["phase"] for message in phases], ["running", "idle"])
-        warnings = ["Long-term memory update failed: write failed"]
+        warnings = ["Scene experience summary failed: write failed"]
         self.assertEqual(phases[-1]["runtime_warnings"], warnings)
         self.assertIsNone(phases[-1]["turn_id"])
         self.assertEqual(messages[-1]["type"], "scene_task_completed")

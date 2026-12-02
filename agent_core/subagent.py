@@ -119,7 +119,7 @@ class SubagentRuntime:
         session = Session()
         memory = (
             self._memory_factory(session)
-            if self._memory_factory is not None else None
+            if self._memory_factory is not None and parent.memory is not None else None
         )
         store = self._store(parent)
         artifact_directory = parent.workspace.path / "artifacts" / "subagents" / session.session_id

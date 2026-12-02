@@ -74,6 +74,11 @@ export function Composer({ runtime }: { runtime: SessionRuntime }) {
     <div className="composer">
       {(runtime.sceneTask?.status === "completed" || runtime.sceneTask?.status === "timed_out") && runtime.sceneTask.output_path !== undefined && runtime.sceneTask.expected_value !== undefined && <p role="status">{runtime.sceneTask.output_path} · 期望值 {runtime.sceneTask.expected_value.toPrecision(8)}</p>}
       {runtime.sceneTask?.status === "interrupted" && <p role="status">{runtime.sceneTask.error.message}</p>}
+      {runtime.sceneTask?.experience && runtime.sceneTask.experience.status !== "skipped" && <p role="status">
+        经验提取：{{ processing: "进行中", completed: "已完成", empty: "无可复用经验", failed: "失败", cancelled: "已取消" }[runtime.sceneTask.experience.status]}
+        {runtime.sceneTask.experience.error ? ` · ${runtime.sceneTask.experience.error}` : ""}
+        {runtime.sceneTask.solving_elapsed_seconds !== undefined && ` · 求解 ${runtime.sceneTask.solving_elapsed_seconds.toFixed(1)} 秒 · 经验提取 ${runtime.sceneTask.experience.elapsed_seconds.toFixed(1)} 秒`}
+      </p>}
       <div className="json-file-row">
         <FileJson size={16} aria-hidden="true" />
         <select className="json-picker" aria-label="选择 input 场景" value={filename} onFocus={() => setListRevision((revision) => revision + 1)} onChange={(event) => {

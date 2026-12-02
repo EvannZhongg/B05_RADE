@@ -54,7 +54,16 @@ class SettingsStoreTest(unittest.TestCase):
         })
         self.assertEqual(snapshot["agent"]["memory"], {
             "enabled": True,
+            "max_input_tokens": 16384,
         })
+
+    def test_scene_input_budget_is_saved_and_validated(self) -> None:
+        snapshot = self.store.save_agent({"memory": {"max_input_tokens": 4096}})
+        self.assertEqual(snapshot["agent"]["memory"]["max_input_tokens"], 4096)
+        before = self.store.agent_path.read_bytes()
+        with self.assertRaises(ValueError):
+            self.store.save_agent({"memory": {"max_input_tokens": 0}})
+        self.assertEqual(self.store.agent_path.read_bytes(), before)
 
     def test_snapshot_lists_rade_skills_and_enabled_plugin_skills(self) -> None:
         write_skill(self.root / "skills", "demo", name="standalone")

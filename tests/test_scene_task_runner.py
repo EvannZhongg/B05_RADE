@@ -16,6 +16,7 @@ from agent_runtime.scene_tool import SceneToolContext
 from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
 from rade_tasks.execution import ExecutionResult, execute_strategy
 from rade_tasks.knowledge import KnowledgeService
+from rade_tasks.memory.summaries import SummaryResult
 
 
 @pytest.fixture
@@ -174,3 +175,28 @@ def test_deadline_without_any_valid_allocation_does_not_reuse_old_output(scene_r
     assert run.session.journal[-1].payload == outcome.task
     assert outcome.runtime_warnings == ()
     run.plane.agent.run.assert_not_called()
+
+
+@pytest.mark.parametrize("status, memory_ids, expected", [("completed", ("memory-one",), "completed"),
+                                                        ("completed", (), "empty"), ("failed", (), "failed")])
+def test_experience_status_and_total_time_survive_result_delivery(scene_run, status, memory_ids, expected):
+    from agent_runtime.scene_task_runner import latest_scene_task
+
+    run = scene_run
+    run.plane.provider = SimpleNamespace(model_name="fake")
+    run.plane.agent.run.return_value = AgentRunResult("done")
+
+    def summarize(database, task_id, **kwargs):
+        assert (run.root / "output" / "rethink" / "scene1_1.json").is_file()
+        assert latest_scene_task(run.session)["experience"]["status"] == "processing"
+        run.clock.now += 2
+        return SummaryResult(status, task_id, memory_ids, "invalid response" if status == "failed" else None)
+
+    run.plane.scene_memory.summarize.side_effect = summarize
+    outcome = run.run()
+    assert outcome.task["status"] == "completed"
+    assert outcome.task["experience"]["status"] == expected
+    assert outcome.task["experience"]["memory_ids"] == list(memory_ids)
+    assert outcome.task["experience"]["elapsed_seconds"] == 2
+    assert outcome.task["elapsed_seconds"] == outcome.task["solving_elapsed_seconds"] + 2
+    assert latest_scene_task(run.session) == outcome.task

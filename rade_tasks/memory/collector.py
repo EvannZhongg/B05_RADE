@@ -82,7 +82,7 @@ def _run_values(session_id: str, task: dict[str, object], events: tuple[Evidence
         task.get("baseline_experiment_id"), task.get("experiment_id"),
         task.get("baseline_expected_value"), task.get("expected_value"),
         _utc(starts[0].timestamp_utc) if starts else None,
-        _utc(finishes[-1].timestamp_utc) if finishes else None,
+        _utc(finishes[0].timestamp_utc) if finishes else None,
         _json(task["error"]) if task.get("error") is not None else None,
     )
 

@@ -18,11 +18,7 @@ from .migrations import SCHEMA_VERSION, current_schema_version
 
 METHOD = "llm_extended"
 OUTPUT_VALIDATOR = Draft202012Validator(SUMMARY_SCHEMA)
-EVENT_TYPES = {"application_scene_task", "job_submitted", "job_started", "job_completed",
-               "job_failed", "job_cancelled", "job_interrupted", "tool_started",
-               "tool_completed", "tool_failed", "tool_cancelled"}
-TOOLS = {"algorithm_write", "algorithm_edit", "experiment_run", "knowledge_query",
-         "knowledge_explain", "reflection_propose"}
+EVENT_TYPES = {"job_completed", "job_failed", "job_cancelled", "job_interrupted"}
 
 
 class SummaryError(ValueError):
@@ -63,33 +59,28 @@ def load_scene_evidence(database: Path, scene_run_id: str) -> SceneEvidence:
             raise SummaryError(f"unknown scene_run_id: {scene_run_id}")
         run = dict(row)
         items = []
-        for document in db.execute("SELECT * FROM raw_documents WHERE scene_run_id = ? ORDER BY created_at, document_id",
+        for document in db.execute("SELECT * FROM raw_documents WHERE scene_run_id = ? "
+                                   "AND document_type IN ('scene', 'reflection', 'error', 'final_result') "
+                                   "ORDER BY CASE document_type WHEN 'scene' THEN 0 WHEN 'reflection' THEN 1 ELSE 2 END, created_at, document_id",
                                    (scene_run_id,)):
-            if document["document_type"] == "model_output":
-                # Only structured output can have reasoning fields removed reliably.
-                try:
-                    if not isinstance(json.loads(document["content"]), dict):
-                        continue
-                except json.JSONDecodeError:
-                    continue
             items.append(Evidence("raw_document", document["document_id"], document["document_type"],
                                   document["content"]))
+        submissions = {}
         for event in db.execute("SELECT * FROM interaction_events WHERE scene_run_id = ? ORDER BY sequence_no",
                                 (scene_run_id,)):
             kind = event["event_type"]
             payload = json.loads(event["payload_json"])
-            if kind == "message_appended":
-                message = payload.get("message")
-                if not isinstance(message, dict) or message.get("role") != "user" or not message.get("content"):
-                    continue
-                content: object = {"role": "user", "content": message["content"]}
-            elif kind in EVENT_TYPES:
-                if kind.startswith("tool_") and payload.get("name") not in TOOLS:
-                    continue
-                content = payload
-            else:
+            if kind == "job_submitted" and payload.get("kind") == "experiment":
+                submissions[payload.get("job_id")] = payload.get("details", {})
+            if kind not in EVENT_TYPES or payload.get("kind") != "experiment":
                 continue
-            items.append(Evidence("interaction_event", event["event_id"], kind, content))
+            items.append(Evidence("interaction_event", event["event_id"], kind,
+                                  {**payload, "configuration": submissions.get(payload.get("job_id"), {})}))
+        # Always consider the selected result and baseline before other experiments.
+        important = {run["selected_experiment_id"], run["baseline_experiment_id"]}
+        items.sort(key=lambda item: (0 if item.evidence_type == "scene" else
+                                    1 if isinstance(item.content, dict) and item.content.get("job_id") in important else
+                                    2 if item.evidence_type == "reflection" else 3))
         return SceneEvidence(run, tuple(items))
     finally:
         db.close()
@@ -98,6 +89,9 @@ def load_scene_evidence(database: Path, scene_run_id: str) -> SceneEvidence:
 def validate_output(content: str, available: set[tuple[str, str]]) -> list[dict[str, object]]:
     try:
         output = json.loads(content)
+        # Some JSON-object routes wrap the response in one array element.
+        if isinstance(output, list) and len(output) == 1 and isinstance(output[0], dict) and set(output[0]) == {"memories"}:
+            output = output[0]
         _json(output)
     except (ValueError, TypeError) as error:
         raise SummaryError("model response must be plain JSON") from error
@@ -131,24 +125,39 @@ def _set_status(db: sqlite3.Connection, scene_run_id: str, status: str, error: s
                "WHERE scene_run_id = ? AND summary_method = ?", (status, error, _now(), scene_run_id, METHOD))
 
 
-def _source_reflection_id(db: sqlite3.Connection, references: list[dict[str, object]]) -> str | None:
-    ids = set()
-    for reference in references:
-        if reference["source_type"] != "raw_document":
-            continue
-        row = db.execute("SELECT document_type, content FROM raw_documents WHERE document_id = ?",
-                         (reference["source_id"],)).fetchone()
-        if row is not None and row["document_type"] == "reflection":
-            content = json.loads(row["content"])
-            reflection_id = content.get("reflection_id")
-            if isinstance(reflection_id, str):
-                ids.add(reflection_id)
-    return next(iter(ids)) if len(ids) == 1 else None
+def _link_reflections(db: sqlite3.Connection, run_id: str, references: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Resolve all reflection dependencies from cited experiments on the server."""
+    references = [dict(ref) for ref in references]
+    cited = {(ref["source_type"], ref["source_id"]) for ref in references}
+    experiments = set()
+    for ref in references:
+        if ref["source_type"] == "interaction_event":
+            row = db.execute("SELECT payload_json FROM interaction_events WHERE event_id = ? AND scene_run_id = ?",
+                             (ref["source_id"], run_id)).fetchone()
+            if row:
+                job_id = json.loads(row[0]).get("job_id")
+                if isinstance(job_id, str):
+                    experiments.add(job_id)
+        else:
+            row = db.execute("SELECT metadata_json FROM raw_documents WHERE document_id = ? AND scene_run_id = ?",
+                             (ref["source_id"], run_id)).fetchone()
+            if row:
+                experiment_id = json.loads(row[0]).get("experiment_id")
+                if isinstance(experiment_id, str):
+                    experiments.add(experiment_id)
+    for row in db.execute("SELECT document_id, content FROM raw_documents WHERE scene_run_id = ? AND document_type = 'reflection'", (run_id,)):
+        reflection = json.loads(row["content"])
+        proposal = reflection.get("proposal", {})
+        key = ("raw_document", row["document_id"])
+        if key not in cited and experiments.intersection({proposal.get("experiment_id"), proposal.get("reference_experiment_id")}):
+            references.append({"source_type": key[0], "source_id": key[1], "description": "Reflection on cited experiment"})
+    return references
 
 
 def _write_memories(db: sqlite3.Connection, run_id: str, memories: list[dict[str, object]]) -> tuple[str, ...]:
     ids = []
     for memory in memories:
+        memory = {**memory, "evidence": _link_reflections(db, run_id, memory["evidence"])}
         for ref in memory["evidence"]:
             table, column = ("raw_documents", "document_id") if ref["source_type"] == "raw_document" else ("interaction_events", "event_id")
             found = db.execute(f"SELECT 1 FROM {table} WHERE {column} = ? AND scene_run_id = ?",
@@ -158,11 +167,11 @@ def _write_memories(db: sqlite3.Connection, run_id: str, memories: list[dict[str
         memory_id, now = f"memory_{uuid4().hex}", _now()
         ids.append(memory_id)
         db.execute("""INSERT INTO memories (
-            memory_id, memory_type, source_scene_run_id, source_reflection_id, title, summary,
+            memory_id, memory_type, source_scene_run_id, title, summary,
             problem, cause, strategy, outcome, experience_rule, scenario_features_json,
             applicable_conditions_json, confidence, status, summary_method, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                   (memory_id, memory["memory_type"], run_id, _source_reflection_id(db, memory["evidence"]),
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (memory_id, memory["memory_type"], run_id,
                     memory["title"], memory["summary"], memory["problem"], memory["cause"],
                     memory["strategy"], memory["outcome"], memory["experience_rule"],
                     _json(memory["scenario_features"]), _json(memory["applicable_conditions"]),

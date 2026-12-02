@@ -9,6 +9,15 @@ from .scene_tool import SceneToolContext
 
 
 class _KnowledgeTool(Tool):
+    def resolve_profiles(self, value, context: SceneToolContext):
+        if isinstance(value, list):
+            return [self.resolve_profiles(item, context) for item in value]
+        if isinstance(value, dict):
+            if {"strategy_id", "config_id", "version", "parameters", "seed"} <= value.keys():
+                return context.experiments.strategies.availability(value)
+            return {key: self.resolve_profiles(item, context) for key, item in value.items()}
+        return value
+
     def available(self, context: ToolExecutionContext) -> bool:
         return (
             isinstance(context, SceneToolContext)
@@ -28,7 +37,8 @@ class KnowledgeQueryTool(_KnowledgeTool):
                 "candidate density categories. Same-scale evidence ranks first. Comparisons from the other "
                 "task scale are candidates for testing on the current scene. Observations describe the "
                 "effect of the alternative relative to the reference. Reuse the returned configuration's "
-                "parameters and seed along with strategy_id and config_id when testing it. "
+                "parameters and seed along with strategy_id, config_id and exact version when testing it. "
+                "Check available before execution: unavailable profiles remain historical evidence and cannot run. "
                 "Memories are unvalidated hypotheses, including failure lessons; test them with current-scene experiments. "
                 "The optional query searches candidate memory text; omit it for structural scene matching."
             ),
@@ -45,7 +55,7 @@ class KnowledgeQueryTool(_KnowledgeTool):
         if arguments.keys() - {"limit", "query"}:
             raise ValueError("knowledge_query accepts only limit and query")
         limit = cast(int, arguments.get("limit", 5))
-        return context.knowledge.search(context.scene.state, query=arguments.get("query", ""), limit=limit)
+        return self.resolve_profiles(context.knowledge.search(context.scene.state, query=arguments.get("query", ""), limit=limit), context)
 
 
 class ReflectionProposeTool(_KnowledgeTool):
@@ -117,4 +127,4 @@ class KnowledgeExplainTool(_KnowledgeTool):
             raise ValueError("id must be a non-empty string")
         if "version" in arguments and (type(version) is not int or version < 1):
             raise ValueError("version must be a positive integer")
-        return context.knowledge.explain(identifier.strip(), version=version)
+        return self.resolve_profiles(context.knowledge.explain(identifier.strip(), version=version), context)

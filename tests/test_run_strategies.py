@@ -104,6 +104,86 @@ def test_source_edits_reregistration_and_restore_preserve_submitted_versions(run
     assert restored.get(current)["version"] == second["version"]
 
 
+def test_other_run_executes_exact_shared_version_after_current_registration_changes(run, tmp_path):
+    runner, scene, _, turn_id, jobs, files = run
+    first = runner.strategies.register(registration())
+    files.resolve_path("solver.py").write_text(CODE.replace('parameters["task"]', '1'), encoding="utf-8")
+    second = runner.strategies.register(registration())
+    other_path = tmp_path / "other" / "files"
+    other_path.mkdir(parents=True)
+    other_files = Workspace(other_path)
+    other = ExperimentRunner(BUILTIN_STRATEGIES, jobs, other_files)
+    assert "authored" not in {item["strategy_id"] for item in other.strategies.discover()}
+    first_id = other.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30, version=first["version"])["experiment_id"]
+    second_id = other.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30, version=second["version"])["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    assert other.get(first_id)["metrics"]["expected_value"] == 10
+    assert other.get(second_id)["metrics"]["expected_value"] == 17
+    assert other.get(first_id)["version"] == first["version"]
+    assert other_files.resolve_path(first["snapshot_ref"]).read_text(encoding="utf-8") == CODE
+
+
+@pytest.mark.parametrize("corruption", ["source", "metadata", "json"])
+def test_missing_or_corrupt_shared_version_is_unavailable_and_never_submits(run, corruption):
+    runner, scene, _, turn_id, jobs, files = run
+    definition = runner.strategies.register(registration())
+    profile = {"strategy_id": "authored", "config_id": "default", "parameters": {"task": 0}, "seed": 42, "version": "0" * 64}
+    assert runner.strategies.availability(profile)["available"] is False
+    with pytest.raises(ValueError, match="Unavailable strategy version"):
+        runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30, version=profile["version"])
+    shared_source = files.path.parent.parent / "strategies" / definition["version"] / "solver.py"
+    if corruption == "source":
+        shared_source.write_text("corrupt source", encoding="utf-8")
+    else:
+        shared_source.with_name("definition.json").write_text('{}' if corruption == "metadata" else 'not json', encoding="utf-8")
+    profile["version"] = definition["version"]
+    assert runner.strategies.availability(profile)["available"] is False
+    with pytest.raises(ValueError, match="integrity"):
+        runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30, version=definition["version"])
+    assert not jobs.list()
+
+
+def test_knowledge_query_reuses_authored_version_without_importing_on_read(run, tmp_path):
+    from agent_runtime.knowledge_tools import KnowledgeQueryTool
+    from rade_tasks.knowledge import KnowledgeService, ReflectionProposal, ReflectionSource
+
+    runner, scene, session, turn_id, jobs, files = run
+    definition = runner.strategies.register(registration())
+    baseline = runner.submit("marginal_greedy", "default", scene, turn_id, deadline=monotonic() + 30)["experiment_id"]
+    authored = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30, parameters={"task": 1})["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    knowledge = KnowledgeService(tmp_path / "knowledge.sqlite3")
+    knowledge.propose(ReflectionProposal("Try a different allocation", "Measured improvement", baseline, authored, "improved"),
+                      ReflectionSource(session.session_id, turn_id, scene.filename, scene.digest, scene.source_path),
+                      scene.state, runner.evidence)
+    other_path = tmp_path / "other" / "files"
+    other_path.mkdir(parents=True)
+    other_files = Workspace(other_path)
+    other = ExperimentRunner(BUILTIN_STRATEGIES, jobs, other_files)
+    context = SceneToolContext(workspace=other_files, session=session, experiments=other, knowledge=knowledge,
+                               scene=scene, deadline=monotonic() + 30)
+    found = KnowledgeQueryTool().execute({}, context)
+    profiles = [entry[key] for entry in found["knowledge"] for key in ("reference", "alternative")]
+    profile, = [item for item in profiles if item["strategy_id"] == "authored"]
+    assert profile["available"] is True and profile["version"] == definition["version"]
+    assert not other_files.resolve_path(definition["snapshot_ref"]).exists()
+    result = ExperimentRunTool().execute({key: profile[key] for key in ("strategy_id", "config_id", "version", "parameters", "seed")}, context)
+    jobs.wait_for_turn(turn_id)
+    assert other.get(result["experiment_id"])["metrics"]["expected_value"] == 17
+    assert other_files.resolve_path(definition["snapshot_ref"]).is_file()
+
+
+def test_experiment_schema_rejects_flat_registration_and_accepts_reuse(run):
+    from jsonschema import Draft202012Validator
+
+    runner, scene, session, _, _, files = run
+    context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene, deadline=monotonic() + 30)
+    validator = Draft202012Validator(ExperimentRunTool().definition(context).parameters)
+    assert validator.is_valid({"strategy_id": "marginal_greedy", "config_id": "default"})
+    assert not validator.is_valid({"strategy_id": "marginal_greedy", "config_id": "default", "description": "reuse", "profiles": {}})
+    assert not validator.is_valid({"strategy_id": "authored", "config_id": "default", "registration": {"description": "incomplete"}})
+
+
 @pytest.mark.parametrize("change", [
     {"source_path": "../other-run/solver.py"}, {"source_path": "missing.py"},
     {"strategy_id": "marginal_greedy"}, {"parameter_schema": {"type": "unknown"}},
@@ -163,7 +243,7 @@ def test_named_entrypoint_and_reregistered_profile_are_used_in_later_turn(run):
     updated = runner.strategies.register(registration(function="allocate", profiles={
         "tuned": {"parameters": {"task": 1}, "seed": 42, "timeout_seconds": 10},
     }))
-    assert original["version"] == updated["version"]
+    assert original["version"] != updated["version"]
     session.finish_turn("completed", turn_id)
     next_turn = session.begin_turn("next scene")
     experiment = runner.submit("authored", "tuned", scene, next_turn, deadline=monotonic() + 30)["experiment_id"]
@@ -177,7 +257,8 @@ def test_single_tool_submission_registers_runs_and_preserves_earlier_code(run):
     context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene,
                                deadline=monotonic() + 30)
     tools = ToolSet((ExperimentRunTool(),), context)
-    arguments = {**registration(), "config_id": "default"}
+    arguments = {"strategy_id": "authored", "config_id": "default",
+                 "registration": {key: value for key, value in registration().items() if key != "strategy_id"}}
     first = tools.execute(ToolCall("first", "experiment_run", arguments))
     assert first.error is None
     jobs.wait_for_turn(turn_id)
@@ -334,7 +415,7 @@ class TestAuthoredSolverBridge(BridgeTestCase):
         steps = [
             ToolCall("write", "algorithm_write", {"path": "algorithms/solver.py", "content": CODE}),
             ToolCall("run", "experiment_run", {
-                **registration(source_path="algorithms/solver.py"),
+                "registration": {key: value for key, value in registration(source_path="algorithms/solver.py").items() if key != "strategy_id"},
                 "strategy_id": "authored", "config_id": "default", "parameters": {"task": 1}, "seed": 42,
             }),
         ]

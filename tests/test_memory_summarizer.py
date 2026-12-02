@@ -129,9 +129,9 @@ def test_read_only_current_run_evidence_and_types(archive):
     path, ids = archive
     found = load_scene_evidence(path, "run-a")
     assert found.scene_run["scene_run_id"] == "run-a"
-    assert {item.evidence_type for item in found.items} >= {"scene", "experiment", "reflection", "final_result", "error", "job_completed", "model_output"}
+    assert {item.evidence_type for item in found.items} == {"scene", "reflection", "final_result", "error", "job_completed"}
     assert ids["other"] not in {item.source_id for item in found.items}
-    assert [item.evidence_type for item in found.items].count("message_appended") == 1
+    assert not any(item.evidence_type in {"message_appended", "tool_started"} for item in found.items)
     assert any(item.evidence_type == "reflection" and json.loads(item.content)["status"] == "verified" for item in found.items)
     assert any(item.evidence_type == "reflection" and json.loads(item.content)["status"] == "rejected" for item in found.items)
     assert next(item.content for item in found.items if item.source_id == ids["scene"]).startswith('{"P"')
@@ -155,12 +155,12 @@ def test_full_task_metrics_are_archived_but_excluded_from_summary_model(archive)
         _add_event(db, "run-a", "job_completed", {
             "result_summary": {"metrics": {"expected_value": 100}, "task_metrics": metrics},
         })
-    provider = _provider(_memory("raw_document", ids["experiment"]))
+    provider = _provider(_memory("interaction_event", ids["event"]))
     assert MemorySummarizer(provider).summarize(path, "run-a").status == "completed"
     assert "task_metrics" not in provider.requests[0].messages[0].content
-    evidence = load_scene_evidence(path, "run-a")
-    document = next(item for item in evidence.items if item.source_id == document_id)
-    assert len(json.loads(document.content)["task_metrics"]) == 500
+    with sqlite3.connect(path) as db:
+        document = db.execute("SELECT content FROM raw_documents WHERE document_id = ?", (document_id,)).fetchone()[0]
+    assert len(json.loads(document)["task_metrics"]) == 500
 
 
 def test_model_input_filters_reasoning_paths_and_secrets(archive):
@@ -170,7 +170,7 @@ def test_model_input_filters_reasoning_paths_and_secrets(archive):
     request = provider.requests[0]
     assert result.status == "completed"
     assert request.tools == ()
-    assert request.max_generation_tokens is None
+    assert request.max_generation_tokens == 4096
     payload = request.messages[0].content
     assert "secret reasoning" not in payload and "provider_data" not in payload
     assert "private chain" not in payload
@@ -188,7 +188,9 @@ def test_prompt_has_task_specific_and_evidence_constraints(archive):
     assert "RADE" in prompt and "任务分配" in prompt
     assert "证据" in prompt and "实验" in prompt
     assert "candidate" in prompt
-    assert provider.requests[0].response_schema is not None
+    assert provider.requests[0].json_output is True
+    assert provider.requests[0].response_schema is None
+    assert "JSON Schema:" in prompt
 
 
 @pytest.mark.parametrize("content", ["not json", "```json\n{\"memories\":[]}\n```", "", None])
@@ -215,6 +217,59 @@ def test_context_budget_fails_without_provider_call(archive):
     result = MemorySummarizer(provider).summarize(path, "run-a")
     assert result.status == "failed" and "context_budget_exceeded" in result.error
     assert provider.calls == 0
+
+
+def test_long_trajectory_uses_bounded_domain_evidence_and_keeps_archive(archive):
+    path, _ = archive
+    with sqlite3.connect(path) as db:
+        for index in range(120):
+            _add_event(db, "run-a", "tool_started", {"name": "algorithm_write", "arguments": {"content": "FULL_SOURCE" * 1000}})
+            _add_event(db, "run-a", "message_appended", {"message": {"role": "user", "content": "DUPLICATED_RESULT" * 1000}})
+            _add_event(db, "run-a", "job_completed", {"kind": "experiment", "job_id": f"job-{index}",
+                       "result_summary": {"valid": True, "metrics": {"expected_value": index}, "task_metrics": list(range(500))}})
+        db.execute("UPDATE scene_runs SET selected_experiment_id = 'job-119' WHERE scene_run_id = 'run-a'")
+    provider = FakeProvider('{"memories":[]}', context=12000)
+    result = MemorySummarizer(provider, max_input_tokens=3000).summarize(path, "run-a")
+    assert result.status == "completed" and provider.calls == 1
+    request = provider.requests[0]
+    assert provider.count_input_tokens(request) <= 3000
+    assert provider.count_input_tokens(request) + request.max_generation_tokens < provider.max_context_tokens
+    assert "job-119" in request.messages[0].content
+    assert "FULL_SOURCE" not in request.messages[0].content and "DUPLICATED_RESULT" not in request.messages[0].content
+    assert "task_metrics" not in request.messages[0].content
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM interaction_events WHERE event_type = 'tool_started'").fetchone()[0] == 122
+
+
+def test_preflight_budget_failure_is_tracked(archive):
+    path, _ = archive
+    calls = []
+    provider = FakeProvider('{"memories":[]}', context=100)
+    result = MemorySummarizer(provider, on_call=calls.append).summarize(path, "run-a")
+    assert result.status == "failed" and provider.calls == 0
+    assert len(calls) == 1 and calls[0].status == "failed" and "context_budget_exceeded" in calls[0].error
+
+
+@pytest.mark.parametrize("content, status", [('[{"memories":[]}]', "completed"), ('[]', "failed"),
+                                             ('[{"memories":[]},{"memories":[]}]', "failed")])
+def test_only_single_response_envelope_is_normalized(archive, content, status):
+    path, _ = archive
+    result = MemorySummarizer(FakeProvider(content)).summarize(path, "run-a")
+    assert result.status == status
+
+
+def test_experiment_citation_links_all_related_reflections_without_model_ids(archive):
+    path, ids = archive
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE interaction_events SET payload_json = ? WHERE event_id = ?",
+                   (json.dumps({"kind": "experiment", "job_id": "measured"}), ids["event"]))
+        for doc_id in (ids["reflection"], ids["rejected"]):
+            content = json.loads(db.execute("SELECT content FROM raw_documents WHERE document_id = ?", (doc_id,)).fetchone()[0])
+            content["proposal"] = {"experiment_id": "measured"}
+            db.execute("UPDATE raw_documents SET content = ? WHERE document_id = ?", (json.dumps(content), doc_id))
+    result = MemorySummarizer(_provider(_memory("interaction_event", ids["event"]))).summarize(path, "run-a")
+    assert result.status == "completed"
+    assert {row["source_id"] for row in _rows(path, "knowledge_evidence")} == {ids["event"], ids["reflection"], ids["rejected"]}
 
 
 def test_provider_output_limit_is_respected(archive):
@@ -309,7 +364,8 @@ def test_valid_memory_writes_version_and_evidence_consistently(archive):
     assert result.status == "completed" and len(result.memory_ids) == 1
     stored, version = _rows(path, "memories")[0], _rows(path, "memory_versions")[0]
     links = _rows(path, "knowledge_evidence")
-    assert stored["source_reflection_id"] == "reflection-real"
+    assert "source_reflection_id" not in stored.keys()
+    assert any(link["source_id"] == ids["reflection"] for link in links)
     assert stored["status"] == "candidate" and stored["summary_method"] == "llm_extended"
     assert stored["source_scene_run_id"] == "run-a"
     assert version["version"] == 1 and json.loads(version["content_json"]) == memory
@@ -322,13 +378,13 @@ def test_valid_memory_writes_version_and_evidence_consistently(archive):
     assert provider.calls == 1
 
 
-def test_multiple_reflections_do_not_choose_arbitrary_source(archive):
+def test_multiple_reflections_retain_every_source(archive):
     path, ids = archive
     memory = _memory("raw_document", ids["reflection"])
     memory["evidence"].append({"source_type": "raw_document", "source_id": ids["rejected"],
                                "description": "Rejected proposal"})
     assert MemorySummarizer(_provider(memory)).summarize(path, "run-a").status == "completed"
-    assert _rows(path, "memories")[0]["source_reflection_id"] is None
+    assert {row["source_id"] for row in _rows(path, "knowledge_evidence")} == {ids["reflection"], ids["rejected"]}
 
 
 def test_failure_rolls_back_memory_version_and_links(archive, monkeypatch):

@@ -40,7 +40,7 @@ vi.mock('@rade/client', () => ({
       if (autoReady && message.type === 'open_session') {
         setTimeout(() => {
             emit({
-              type: 'session_ready', protocol_version: 10,
+              type: 'session_ready', protocol_version: 11,
               session_id: message.session_id ?? (channelId === 'session-1' ? 'sess-1234' : `sess-${channelId}`),
               provider: 'test',
               model: 'test/model',
@@ -298,7 +298,7 @@ describe('App', () => {
     expect(lastFrame()).toContain('/input');
 
     emit({
-      type: 'session_ready', protocol_version: 10,
+      type: 'session_ready', protocol_version: 11,
       session_id: 'sess-1234',
       provider: 'test',
       model: 'test/model',
@@ -356,7 +356,7 @@ describe('App', () => {
           { id: 'test', model: 'test/model', url: null, max_context_tokens: null, credential: { source: 'none', env_name: null, configured: false } },
           { id: 'second', model: 'test/second', url: null, max_context_tokens: null, credential: { source: 'none', env_name: null, configured: false } },
         ],
-        agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true }, subagent_roles: {}, mcp_enabled: false },
+        agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true, max_input_tokens: 16384 }, subagent_roles: {}, mcp_enabled: false },
         skills: [], plugins: [], mcp_servers: [], plugin_agents: [], warnings: [],
       },
     });
@@ -378,7 +378,7 @@ describe('App', () => {
       settings: {
         revision: 'r1', config_directory: '/config', default_provider: 'test',
         providers: [{ id: 'test', model: 'test/model', url: null, max_context_tokens: null, credential: { source: 'none', env_name: null, configured: false } }],
-        agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true }, subagent_roles: {}, mcp_enabled: false },
+        agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true, max_input_tokens: 16384 }, subagent_roles: {}, mcp_enabled: false },
         skills: [], plugins: [], mcp_servers: [], plugin_agents: [], warnings: [],
       },
     });
@@ -513,7 +513,7 @@ describe('App', () => {
     await wait(30);
     expect(turns()).toHaveLength(0);
     emit({
-      type: 'session_ready', protocol_version: 10, session_id: 'fresh',
+      type: 'session_ready', protocol_version: 11, session_id: 'fresh',
       provider: 'test', model: 'test/model', resumed: false, message_count: 0,
     });
     await waitFor(() => expect(sent.filter((m) => m.type === 'load_session')).toHaveLength(2));
@@ -827,7 +827,7 @@ describe('App', () => {
     ).toBe(2);
 
     emit({
-      type: 'session_ready', protocol_version: 10,
+      type: 'session_ready', protocol_version: 11,
       session_id: 'sess-1234',
       provider: 'test',
       model: 'test/model',

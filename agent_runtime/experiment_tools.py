@@ -23,12 +23,14 @@ class ExperimentRunTool(Tool):
             name=self.name,
             description=(
                 "Submit an allocation experiment using the strategies supplied in the scene prompt. "
-                "To submit new or edited Python code, also supply source_path, description, parameter_schema "
-                "and profiles; function defaults to solve(scene, parameters, *, seed), returning one zero-based "
+                "For existing strategies supply strategy_id, config_id and optional parameters/seed. "
+                "When reusing knowledge, also supply its exact version; only available versions can execute. "
+                "To submit new or edited Python code, put source_path, description, parameter_schema "
+                "and profiles inside registration; function defaults to solve(scene, parameters, *, seed), returning one zero-based "
                 "task index or None per original row of scene.P. Each profile declares parameters, seed and "
-                "timeout_seconds. The runtime registers a SHA-256 source snapshot before submitting the job. "
+                "timeout_seconds. The runtime registers an immutable execution version including source and profiles. "
                 "Reusing an authored strategy_id updates future experiments; built-in IDs cannot be replaced. "
-                "Without source_path, use an existing registered strategy. Optional parameters override profile "
+                "Omit registration when reusing an existing strategy. Optional parameters override profile "
                 "defaults and must satisfy parameter_schema; seed can also be overridden. "
                 "Returns the experiment ID and any registration. Job completion automatically delivers validity, "
                 "metrics, diagnostics, actual configuration and result_ref, with a bounded comparison to the scene "
@@ -38,7 +40,13 @@ class ExperimentRunTool(Tool):
             parameters={
                 "type": "object",
                 "properties": {
-                    **REGISTRATION_SCHEMA["properties"],
+                    "strategy_id": {"type": "string", "minLength": 1},
+                    "registration": {
+                        **REGISTRATION_SCHEMA,
+                        "properties": {key: value for key, value in REGISTRATION_SCHEMA["properties"].items() if key != "strategy_id"},
+                        "required": [key for key in REGISTRATION_SCHEMA["required"] if key != "strategy_id"],
+                    },
+                    "version": {"type": "string", "minLength": 1},
                     "config_id": {"type": "string", "minLength": 1},
                     "parameters": {"type": "object", "additionalProperties": True},
                     "seed": {"type": "integer", "minimum": 0},
@@ -46,6 +54,7 @@ class ExperimentRunTool(Tool):
                 },
                 "required": ["strategy_id", "config_id"],
                 "additionalProperties": False,
+                "not": {"required": ["registration", "version"]},
             },
         )
 
@@ -55,17 +64,17 @@ class ExperimentRunTool(Tool):
         try:
             Draft202012Validator(self.definition(context).parameters).validate(arguments)
         except ValidationError as error:
-            raise ValueError(error.message) from error
+            raise ValueError(f"{error.message}. Reuse: {{strategy_id, config_id, version?, parameters?, seed?}}. "
+                             "For new code add registration: {source_path, description, parameter_schema, profiles, function?}.") from error
         strategy_id, config_id = arguments["strategy_id"], arguments["config_id"]
-        registration = {key: value for key, value in arguments.items() if key in REGISTRATION_SCHEMA["properties"]}
-        if "source_path" not in arguments and registration.keys() - {"strategy_id"}:
-            raise ValueError("Registration fields require source_path")
+        registration = arguments.get("registration")
         turn_id = context.session.current_turn_id
         if turn_id is None:
             raise ValueError("experiment_run requires an active scene turn")
         return context.experiments.submit(
             strategy_id, config_id, context.scene, turn_id, deadline=context.deadline,
             parameters=arguments.get("parameters"), seed=arguments.get("seed"),
-            registration=registration if "source_path" in arguments else None,
+            registration={**registration, "strategy_id": strategy_id} if registration is not None else None,
+            version=arguments.get("version"),
             baseline_experiment_id=arguments.get("baseline_experiment_id", context.baseline_experiment_id),
         )

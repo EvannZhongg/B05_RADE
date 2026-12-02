@@ -23,15 +23,16 @@ from .strategies import RunStrategies
 
 
 class ExperimentRunner:
-    def __init__(self, strategies: tuple[Strategy, ...], jobs: JobManager, files: Workspace) -> None:
-        self.strategies = RunStrategies(strategies, files)
+    def __init__(self, strategies: tuple[Strategy, ...], jobs: JobManager, files: Workspace, *,
+                 strategy_directory: Path | None = None) -> None:
+        self.strategies = RunStrategies(strategies, files, strategy_directory or files.path.parent.parent / "strategies")
         self._jobs = jobs
         self._files = files
 
     def submit(
         self, strategy_id: str, config_id: str, scene: SceneInput, turn_id: str, *, deadline: float,
         parameters: dict[str, object] | None = None, seed: int | None = None,
-        registration: dict | None = None, baseline_experiment_id: str | None = None,
+        registration: dict | None = None, baseline_experiment_id: str | None = None, version: str | None = None,
     ) -> dict[str, JSONValue]:
         baseline = self._record(baseline_experiment_id) if baseline_experiment_id is not None else None
         if baseline is not None:
@@ -40,14 +41,16 @@ class ExperimentRunner:
             if baseline.status != "completed" or not baseline.valid:
                 raise ValueError("Baseline must be a completed valid experiment")
         registered = None
+        if registration is not None and version is not None:
+            raise ValueError("Use registration for new code or version for an existing snapshot, not both")
         if registration is not None:
             if registration.get("strategy_id") != strategy_id:
                 raise ValueError("Registration strategy_id must match the experiment")
             registered = self.strategies.register(
                 registration, config_id=config_id, parameters=parameters, seed=seed,
             )
-        strategy, profile = self.strategies.registry.resolve(
-            strategy_id, config_id, parameters=parameters, seed=seed,
+        strategy, profile = self.strategies.resolve(
+            strategy_id, config_id, version=version, parameters=parameters, seed=seed,
         )
         snapshot = scene.state.snapshot
         result_ref = f"experiments/{uuid4().hex}/allocation.json"

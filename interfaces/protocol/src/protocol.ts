@@ -1,6 +1,6 @@
 // Public stdio Bridge protocol. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 export type JSONValue =
   | string
@@ -120,11 +120,21 @@ export type BackgroundJob = {
 
 export type SceneMode = 'norethink' | 'rethink';
 
+export type SceneExperience = {
+  status: 'processing' | 'completed' | 'empty' | 'failed' | 'skipped' | 'cancelled';
+  memory_ids: string[];
+  elapsed_seconds: number;
+  error: string | null;
+};
+
 export type SceneTask = {
   task_id: string;
   filename: string;
   mode: SceneMode;
   scene_digest?: string;
+  /** Time until allocation delivery, before archival and experience extraction. */
+  solving_elapsed_seconds?: number;
+  experience?: SceneExperience;
 } & (
   | { status: 'running' }
   | { status: 'cancelled'; elapsed_seconds: number }

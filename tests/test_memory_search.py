@@ -8,7 +8,7 @@ from agent_runtime.memory_summarizer import MemorySummarizer
 from rade_tasks.knowledge import KnowledgeService, scene_scope
 from rade_tasks.scene import SceneState
 from test_knowledge import comparison
-from test_memory_summarizer import archive, _memory, _provider
+from test_memory_summarizer import archive, _memory, _provider, _add_document
 
 
 def _prepare(archive):
@@ -50,10 +50,11 @@ def test_search_uses_observed_scope_and_filters_rejected_memories(archive):
 def test_same_scale_ranks_before_newer_cross_scale_memory(archive):
     path, scene, _ = _prepare(archive)
     _, ids = archive
-    MemorySummarizer(_provider(_memory("raw_document", ids["other"]))).summarize(path, "run-b")
     with sqlite3.connect(path) as db:
+        other_id = _add_document(db, "run-b", "scene", '{"P":[[1]],"v":[10]}')
         scope = {**scene_scope(scene), "task_scale": "large"}
         db.execute("UPDATE scene_runs SET scene_scope_json = ? WHERE scene_run_id = 'run-b'", (json.dumps(scope),))
+    assert MemorySummarizer(_provider(_memory("raw_document", other_id))).summarize(path, "run-b").status == "completed"
     found = KnowledgeService(path).search(scene)["memories"]
     assert [item["source_scene_run_id"] for item in found] == ["run-a", "run-b"]
     assert [item["same_scale"] for item in found] == [True, False]
@@ -65,12 +66,36 @@ def test_verified_knowledge_conflict_suppresses_derived_candidate(archive):
     proposal, source, original, records = comparison((10, 10), "supported")
     reflection = service.propose(proposal, source, original, records.__getitem__)
     with sqlite3.connect(path) as db:
-        db.execute("UPDATE memories SET source_reflection_id = ? WHERE memory_id = ?",
-                   (reflection["reflection_id"], memory_id))
+        document_id = _add_document(db, "run-a", "reflection", json.dumps(reflection))
+        db.execute("INSERT INTO knowledge_evidence VALUES ('link', 'memory', ?, 'raw_document', ?, NULL, 'now')",
+                   (memory_id, document_id))
     assert len(service.search(scene)["memories"]) == 1
     proposal, source, contradictory, records = comparison((10, 0), "conflicting")
     service.propose(replace(proposal, expected_value_effect="unchanged"), source, contradictory, records.__getitem__)
     assert service.search(scene) == {"knowledge": [], "memories": []}
+
+
+def test_conflict_in_any_of_multiple_reflection_sources_suppresses_memory(archive):
+    path, ids = archive
+    service = KnowledgeService(path)
+    proposal, source, scene, records = comparison((10, 10), "supported")
+    first = service.propose(proposal, source, scene, records.__getitem__)
+    proposal, source, second_scene, records = comparison((10, 9), "second")
+    records = {key: (replace(record, strategy_id="another"), allocation) for key, (record, allocation) in records.items()}
+    second = service.propose(proposal, source, second_scene, records.__getitem__)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE scene_runs SET scene_scope_json = ?", (json.dumps(scene_scope(scene)),))
+        first_doc = _add_document(db, "run-a", "reflection", json.dumps(first))
+        second_doc = _add_document(db, "run-a", "reflection", json.dumps(second))
+    memory = _memory("raw_document", first_doc)
+    memory["evidence"].append({"source_type": "raw_document", "source_id": second_doc, "description": "Second comparison"})
+    assert MemorySummarizer(_provider(memory)).summarize(path, "run-a").status == "completed"
+    candidate, = service.search(scene)["memories"]
+    assert set(candidate["source_reflection_ids"]) == {first["reflection_id"], second["reflection_id"]}
+    proposal, source, contradictory, records = comparison((10, 0), "contradiction")
+    service.propose(replace(proposal, expected_value_effect="unchanged"), source, contradictory, records.__getitem__)
+    assert service.search(scene)["memories"] == []
+    assert len(service.search(scene)["knowledge"]) == 1
 
 
 @pytest.mark.parametrize("arguments", [{"query": 5}, {"query": "x" * 501}, {"limit": True}, {"limit": 0}])

@@ -313,6 +313,13 @@ export function App(props: AppProps): React.ReactElement {
         ) : state.sceneTask?.status === 'interrupted' ? (
           <Text color="yellow">{state.sceneTask.error.message}</Text>
         ) : null}
+        {state.sceneTask?.experience && state.sceneTask.experience.status !== 'skipped' ? (
+          <Text color={state.sceneTask.experience.status === 'failed' ? 'yellow' : undefined}>
+            Experience: {state.sceneTask.experience.status} · {state.sceneTask.experience.elapsed_seconds.toFixed(1)}s
+            {state.sceneTask.experience.error ? ` · ${state.sceneTask.experience.error}` : ''}
+            {state.sceneTask.solving_elapsed_seconds !== undefined ? ` · Solving ${state.sceneTask.solving_elapsed_seconds.toFixed(1)}s` : ''}
+          </Text>
+        ) : null}
 
         {state.plan ? <PlanView plan={state.plan} /> : null}
 

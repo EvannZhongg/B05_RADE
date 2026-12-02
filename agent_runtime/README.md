@@ -122,10 +122,20 @@ SQLite 文件 `knowledge.sqlite3` 位于配置目录，由多个 Session 共享�
 
 成功的 `rethink` 任务在 `memory.enabled` 开启时，通过当前执行面的 `MemorySummarizer` 提取至多一条候选经验。
 模型调用和取消检查由 Runtime 适配现有 Core 机制；候选校验、证据归属与事务存储由领域层负责。
-Chat Completions 使用 `response_format.json_schema`，Responses 使用 `text.format`；
-服务端与本地校验复用同一个 JSON Schema，提示只描述经验筛选标准。
-请求默认不额外限制生成 token，仍受场景剩余时间和模型上下文约束。
-矩阵原文保留在档案中，模型输入复用已有的场景统计。摘要失败只记录失败与 warning，不改变已交付结果。
+已知支持严格 Schema 的 Provider 使用原生 JSON Schema 模式；其他兼容模型使用 JSON Object，
+提示中同时提供输出 Schema，本地继续严格校验字段、枚举和证据归属。只对单元素 JSON 对象数组的响应封装进行规范化。
+
+`agent_config.json` 的 `memory.max_input_tokens` 配置摘要输入上限，默认 16384，必须为正整数。
+实际输入还须为输出预留空间，生成上限默认最多 8192 token，并受模型上限约束。
+摘要输入只投影场景统计、实测实验及配置、反思和必要错误；不重放 user 消息、源码或逐任务指标。
+优先保留场景、基线和最终选中实验，其他证据按预算选择；完整原始证据仍保留在档案中。
+
+候选经验通过 `knowledge_evidence` 保留所有反思来源；引用实验时由服务端补全相关反思依赖。
+冲突过滤沿这些证据关系检查每个关联知识的最新状态，不使用单个反思 ID 字段。
+领域记忆数据库版本为 2，不提供旧库迁移或兼容读取。
+
+任务分别持久化求解时长、总时长和 `experience` 状态；无经验、失败、取消与正常提取可明确区分。
+提取失败不改变已经校验并交付的分配结果。预算预检失败也记录辅助调用事件。
 
 `knowledge_query` 是统一检索入口：返回 `knowledge` 中的已验证策略比较和 `memories` 中的候选经验，
 可用 `query` 搜索候选文本。结构匹配使用原始场景计算的类别，不依赖模型生成的特征；
@@ -233,7 +243,7 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 
 - 场景任务初始化时将本 run 的策略目录注入 Prompt，包含策略版本、参数 Schema、配置、种子与超时；不再暴露 `strategy_list` 或 `strategy_register`。
 - 默认配置关闭 `shell`、`write_file`、`edit_file` 的 Agent 暴露，保留通用工具实现。场景 Agent 使用 `algorithm_write` 和 `algorithm_edit` 创建、覆盖或精确编辑 `files/algorithms/` 下的 `.py` 源码；这些工具不能修改场景、实验产物或策略快照。
-- `experiment_run` 接受 `strategy_id`、`config_id`，以及可选的 `parameters`、`seed`、`baseline_experiment_id`。不传 `source_path` 时使用现有策略；传入时同时提交 `description`、`parameter_schema`、`profiles` 和可选的 `function`（默认 `solve`），在 Runtime 内完成源码注册、SHA-256 快照和实验提交。每个 profile 包含 `parameters`、`seed`、`timeout_seconds`。提交返回实验 ID、状态，以及本次 `registration`（如有）。参数覆盖不修改注册表或 profile 的超时。
+- `experiment_run` 接受 `strategy_id`、`config_id`，以及可选的 `version`、`parameters`、`seed`、`baseline_experiment_id`。复用现有策略时省略 `registration`；提交新代码时在该对象中提供 `source_path`、`description`、`parameter_schema`、`profiles` 和可选的 `function`（默认 `solve`），在 Runtime 内完成源码注册、执行版本快照和实验提交。每个 profile 包含 `parameters`、`seed`、`timeout_seconds`。提交返回实验 ID、状态，以及本次 `registration`（如有）。参数覆盖不修改注册表或 profile 的超时。
 - 注册只校验语法，不在宿主进程执行源码。快照保存在 `files/strategies/<version>/solver.py`，清单原子保存至 run 根部的 `strategies.json`。同 ID 再提交源码会更新后续实验，不允许替换内置 ID；已提交实验保留原快照。Runtime 重建时恢复同一 run 的清单，其他 run 不自动发现这些策略。
 - Job 完成消息直接返回策略版本和入口、实际配置、种子、耗时、合法性、`metrics`、`diagnostic` 和 `result_ref`，无需额外工具查询。默认与场景基线比较，也可指定同一场景的已完成合法实验作为对照。比较包含总价值差、改善/退化/不变任务数量，以及改善和退化各最多 5 项。Agent 复用现有 Job 自动等待和结果回灌机制。
 - 完整 `task_metrics` 保存在 Job 的 `result_summary` 和 Session Journal 中，不进入实验完成消息或知识总结模型输入；Agent 只看到有界对比。成功产物位于 `files/experiments/<id>/allocation.json`；`result_ref` 相对于 `files/`，可供 `read_file` 使用。评分和最终导出仍由原始 `P`、`v` 独立复算。
@@ -253,7 +263,7 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 
 非法分配的 `diagnostic.errors` 一次性列出所有非法行、缺失行或多余行，索引从零开始，不返回部分得分。超时的 `diagnostic` 包含 `profile_timeout_seconds`、`budget_remaining_seconds` 和 `timed_out_by="profile" | "budget"`。剩余预算记录的是实际准备启动求解进程时的值（已扣除排队等耗时），不是查询时的剩余时间；预算已耗尽时记为零，两项上限相等时归为 `budget`。`solver_elapsed_seconds` 继续记录求解进程执行链路的耗时。
 
-`reflection_propose` 依据实际参数与种子区分有效配置，因此支持同一 profile 的调参对照。查询知识后，下一次 `experiment_run` 应同时传递所选配置的实际 `parameters` 和 `seed`，以复测同一调整。
+`reflection_propose` 依据实际参数与种子区分有效配置，因此支持同一 profile 的调参对照。查询知识后，下一次 `experiment_run` 应同时传递所选配置的精确 `version`、实际 `parameters` 和 `seed`，以复测同一调整。
 
 例如，先用 `algorithm_write` 写入 `algorithms/solver.py`：
 
@@ -278,16 +288,30 @@ def solve(scene, parameters, *, seed):
 {
   "strategy_id": "my_greedy",
   "config_id": "default",
-  "source_path": "algorithms/solver.py",
-  "description": "按可调整的处理单元顺序进行边际收益分配",
-  "parameter_schema": {
-    "type": "object",
-    "properties": {"reverse_workers": {"type": "boolean"}},
-    "required": ["reverse_workers"],
-    "additionalProperties": false
-  },
-  "profiles": {
-    "default": {"parameters": {"reverse_workers": false}, "seed": 0, "timeout_seconds": 30}
+  "registration": {
+    "source_path": "algorithms/solver.py",
+    "description": "按可调整的处理单元顺序进行边际收益分配",
+    "parameter_schema": {
+      "type": "object",
+      "properties": {
+        "reverse_workers": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reverse_workers"
+      ],
+      "additionalProperties": false
+    },
+    "profiles": {
+      "default": {
+        "parameters": {
+          "reverse_workers": false
+        },
+        "seed": 0,
+        "timeout_seconds": 30
+      }
+    }
   }
 }
 ```
@@ -315,3 +339,16 @@ def solve(scene, parameters, *, seed):
 ## Plugin Hooks
 
 `components.hooks` 声明版本化的 command Hook 文件。Runtime 解析与装配，Core 在输入、工具执行前后和正常结束前应用决策，复用现有 Tool 和宿主进程执行链。声明变更通过 `/refresh` 生效。公开契约和测试边界见 [Plugin Hooks](../docs/plugin-hooks.md)。
+
+### 跨运行策略复用
+
+自定义策略的共享快照保存在配置目录的 `strategies/<version>/`。
+执行版本包含源码摘要、strategy_id、函数入口、参数 Schema 和 profiles；修改任一执行定义即产生新版本。
+当前 run 的 `strategies.json` 只决定默认版本，历史版本保持可寻址。
+`knowledge_query` 和 `knowledge_explain` 为结构化配置返回 `available`；不可用时带原因。
+复测历史知识须向 `experiment_run` 传入精确 `version`，Runtime 验证共享快照并复制到本 run 的文件目录后执行。
+缺失或损坏的版本直接拒绝，不能改用同名当前版本。
+
+复用调用只传 `strategy_id`、`config_id`、可选 `version`、`parameters` 和 `seed`。
+提交新代码时，注册字段放入 `registration` 对象，其中 `source_path`、`description`、`parameter_schema`、`profiles` 必填。
+`registration` 和 `version` 互斥；Tool Schema 与执行校验使用同一契约。

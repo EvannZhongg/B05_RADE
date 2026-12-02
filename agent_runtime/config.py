@@ -49,6 +49,7 @@ class SceneTaskConfig:
     baseline_strategy_id: str = "multi_round_hungarian"
     baseline_config_id: str = "default"
     memory_enabled: bool = True
+    memory_max_input_tokens: int = 16384
 
 
 def load_scene_task_config(path: Path) -> SceneTaskConfig:
@@ -72,7 +73,10 @@ def load_scene_task_config(path: Path) -> SceneTaskConfig:
     memory_enabled = memory.get("enabled", defaults.memory_enabled)
     if not isinstance(memory_enabled, bool):
         raise ValueError("config field 'memory.enabled' must be a boolean")
-    return SceneTaskConfig(budget, strategy_id, config_id, memory_enabled)
+    memory_max_input_tokens = memory.get("max_input_tokens", defaults.memory_max_input_tokens)
+    if type(memory_max_input_tokens) is not int or memory_max_input_tokens < 1:
+        raise ValueError("config field 'memory.max_input_tokens' must be a positive integer")
+    return SceneTaskConfig(budget, strategy_id, config_id, memory_enabled, memory_max_input_tokens)
 
 
 def default_config_directory() -> Path:

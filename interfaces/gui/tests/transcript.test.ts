@@ -624,7 +624,7 @@ describe("applyMessage", () => {
     for (const message of [
       {
         type: "session_ready" as const,
-        protocol_version: 10 as const,
+        protocol_version: 11 as const,
         session_id: "s1",
         provider: "test",
         model: "m",

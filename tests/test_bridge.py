@@ -351,7 +351,7 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 10,
+                "protocol_version": 11,
                 "session_id": "s1",
                 "provider": "test",
                 "model": "test/model",
@@ -1290,7 +1290,7 @@ class InterruptedTurnTest(BridgeTestCase):
 
         messages = emitted(self.stdout)[start:]
         phases = [message for message in messages if message["type"] == "runtime_state"]
-        self.assertEqual([message["phase"] for message in phases], ["running", "idle"])
+        self.assertEqual([message["phase"] for message in phases], ["running", "running", "idle"])
         warnings = ["Scene experience summary failed: write failed"]
         self.assertEqual(phases[-1]["runtime_warnings"], warnings)
         self.assertIsNone(phases[-1]["turn_id"])

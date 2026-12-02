@@ -24,6 +24,11 @@ from .http import shared_ssl_context
 
 
 class OpenAIProvider(ModelProvider):
+    @property
+    def supports_response_schema(self) -> bool:
+        name = model_name(self._model)
+        return name is not None and bool(model_info(name))
+
     @classmethod
     def model_info_for(cls, model: str, base_url: str | None = None) -> dict[str, object]:
         if is_deepseek(model):
@@ -154,6 +159,8 @@ class OpenAIProvider(ModelProvider):
                 "type": "json_schema", "name": "structured_response", "strict": True,
                 "schema": request.response_schema,
             }}
+        elif request.json_output:
+            arguments["text"] = {"format": {"type": "json_object"}}
 
         reasoning_text = ""
         completed = None
@@ -303,6 +310,8 @@ class OpenAIProvider(ModelProvider):
                     "name": "structured_response", "strict": True, "schema": request.response_schema,
                 },
             }
+        elif request.json_output:
+            arguments["response_format"] = {"type": "json_object"}
         content = ""
         reasoning_text = ""
         calls = ToolCallStreamAssembler(self._model)

@@ -1,8 +1,10 @@
-"""Persist solver registrations and source snapshots within one run."""
+"""Register current run strategies and resolve immutable shared execution versions."""
 
 import json
 from copy import deepcopy
 from hashlib import sha256
+from pathlib import Path
+import re
 
 from jsonschema import Draft202012Validator, ValidationError
 
@@ -43,24 +45,32 @@ REGISTRATION_SCHEMA = {
 }
 
 
+def _execution_version(entry: dict) -> str:
+    definition = {key: entry[key] for key in ("strategy_id", "parameter_schema", "profiles", "function", "source_digest")}
+    return sha256(json.dumps(definition, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
+
+
 class RunStrategies:
-    def __init__(self, builtins: tuple[Strategy, ...], files: Workspace) -> None:
+    def __init__(self, builtins: tuple[Strategy, ...], files: Workspace, directory: Path) -> None:
         self._builtins = builtins
         self._files = files
+        self._directory = directory
         self._manifest = files.path.parent / "strategies.json"
         self._entries = json.loads(self._manifest.read_text(encoding="utf-8")) if self._manifest.exists() else {}
         self.registry = self._build_registry(self._entries)
 
+    def _strategy(self, entry: dict) -> Strategy:
+        return Strategy(
+            strategy_id=entry["strategy_id"], version=entry["version"], description=entry["description"],
+            entrypoint=f'{self._files.resolve_path(entry["snapshot_ref"])}:{entry["function"]}',
+            parameter_schema=entry["parameter_schema"],
+            profiles={name: StrategyProfile(**profile) for name, profile in entry["profiles"].items()},
+        )
+
     def _build_registry(self, entries: dict) -> StrategyRegistry:
         registry = StrategyRegistry(self._builtins, max_timeout_seconds=MAX_COMMAND_TIMEOUT_SECONDS)
         for entry in entries.values():
-            registry.register(Strategy(
-                strategy_id=entry["strategy_id"], version=entry["version"],
-                description=entry["description"],
-                entrypoint=f'{self._files.resolve_path(entry["snapshot_ref"])}:{entry["function"]}',
-                parameter_schema=entry["parameter_schema"],
-                profiles={name: StrategyProfile(**profile) for name, profile in entry["profiles"].items()},
-            ))
+            registry.register(self._strategy(entry))
         return registry
 
     def register(
@@ -80,18 +90,58 @@ class RunStrategies:
         code = source.read_bytes()
         # Syntax validation must not execute Agent-authored code in the host process.
         compile(code, str(source), "exec")
-        version = sha256(code).hexdigest()
+        entry = {**deepcopy(arguments), "source_digest": sha256(code).hexdigest(), "function": arguments.get("function", "solve")}
+        version = _execution_version(entry)
         snapshot_ref = f"strategies/{version}/solver.py"
-        entry = {**deepcopy(arguments), "version": version, "snapshot_ref": snapshot_ref}
-        entry.setdefault("function", "solve")
+        entry.update(version=version, snapshot_ref=snapshot_ref)
         entries = {**self._entries, strategy_id: entry}
         registry = self._build_registry(entries)
         if config_id is not None:
             registry.resolve(strategy_id, config_id, parameters=parameters, seed=seed)
         atomic_write_bytes(self._files.resolve_path(snapshot_ref), code)
+        atomic_write_bytes(self._directory / version / "solver.py", code)
+        atomic_write_bytes(self._directory / version / "definition.json", json.dumps(entry, allow_nan=False).encode("utf-8"))
         atomic_write_bytes(self._manifest, json.dumps(entries, allow_nan=False).encode("utf-8"))
         self._entries, self.registry = entries, registry
         return next(item for item in self.discover() if item["strategy_id"] == strategy_id)
+
+    def resolve(self, strategy_id: str, config_id: str, *, version: str | None = None,
+                parameters: dict | None = None, seed: int | None = None,
+                materialize: bool = True) -> tuple[Strategy, StrategyProfile]:
+        if version is None and strategy_id in self._entries:
+            version = self._entries[strategy_id]["version"]
+        if version is None or any(item.strategy_id == strategy_id for item in self._builtins):
+            strategy, profile = self.registry.resolve(strategy_id, config_id, parameters=parameters, seed=seed)
+            if version is not None and strategy.version != version:
+                raise ValueError(f"Unavailable strategy version: {strategy_id}@{version}; available version is {strategy.version}")
+            return strategy, profile
+        if not re.fullmatch(r"[0-9a-f]{64}", version):
+            raise ValueError("Authored strategy version must be the SHA-256 execution version returned by registration")
+        directory = self._directory / version
+        try:
+            entry = json.loads((directory / "definition.json").read_text(encoding="utf-8"))
+            code = (directory / "solver.py").read_bytes()
+            if (entry["strategy_id"] != strategy_id or entry["version"] != version or _execution_version(entry) != version
+                    or sha256(code).hexdigest() != entry["source_digest"] or entry["snapshot_ref"] != f"strategies/{version}/solver.py"):
+                raise ValueError(f"Strategy snapshot integrity check failed: {strategy_id}@{version}")
+            strategy = self._strategy(entry)
+        except FileNotFoundError:
+            raise ValueError(f"Unavailable strategy version: {strategy_id}@{version}; register its source before testing") from None
+        except (KeyError, TypeError, json.JSONDecodeError) as error:
+            raise ValueError(f"Strategy snapshot integrity check failed: {strategy_id}@{version}") from error
+        registry = StrategyRegistry((strategy,), max_timeout_seconds=MAX_COMMAND_TIMEOUT_SECONDS)
+        strategy, profile = registry.resolve(strategy_id, config_id, parameters=parameters, seed=seed)
+        if materialize:
+            atomic_write_bytes(self._files.resolve_path(entry["snapshot_ref"]), code)
+        return strategy, profile
+
+    def availability(self, profile: dict) -> dict:
+        try:
+            self.resolve(profile["strategy_id"], profile["config_id"], version=profile["version"],
+                         parameters=profile["parameters"], seed=profile["seed"], materialize=False)
+        except (ValueError, OSError) as error:
+            return {**profile, "available": False, "unavailable_reason": str(error)}
+        return {**profile, "available": True}
 
     def discover(self) -> list[dict]:
         strategies = self.registry.discover()

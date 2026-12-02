@@ -1,4 +1,4 @@
-# Public Bridge protocol, major 10
+# Public Bridge protocol, major 11
 
 This is the local client API for third-party frontends. Install `rade-agent`,
 start **`RADE-bridge`** as a child process, and exchange UTF-8 newline-delimited
@@ -25,7 +25,15 @@ the persisted outcome of validation and export. Agent turns are internal to the
 task. `scene_task_start` accepts the optional `mode` field with `rethink` and
 `norethink`. The default is `rethink`.
 
-Every `session_ready` advertises `protocol_version: 10`. Clients must check this
+Protocol 11 separates allocation delivery from experience extraction. `task.elapsed_seconds`
+includes archival and extraction; `task.solving_elapsed_seconds` stops at allocation delivery.
+`task.experience` reports processing, completed, empty, failed, skipped or cancelled,
+with memory IDs, extraction duration and an optional error. Extraction failure does not
+change an already delivered allocation. These fields persist in the Session journal and
+are restored in runtime snapshots. A running snapshot can show a delivered allocation
+while experience extraction is still processing.
+
+Every `session_ready` advertises `protocol_version: 11`. Clients must check this
 before using the session. A breaking change to documented public fields or
 semantics increments this major and is recorded in this document. Additive fields
 and event kinds may appear within a major; ignore unknown fields/events. This is
@@ -38,7 +46,7 @@ an explicit channel, except process startup, fatal transport errors and shutdown
 
 The process initializes configuration and warms the default provider SDK, tokenizer
 and TLS trust context once, without resolving credentials or calling a model. It
-then emits `{"type":"bridge_ready","protocol_version":10}`. A host can start this
+then emits `{"type":"bridge_ready","protocol_version":11}`. A host can start this
 process during application startup and keep it alive across session creation.
 
 Create a channel by sending its first command:
@@ -358,9 +366,9 @@ Forced termination cannot guarantee completed persistence.
 
 ```text
 spawn RADE-bridge (pipes)
-receive bridge_ready; check protocol_version == 10
+receive bridge_ready; check protocol_version == 11
 send channel_command(chat-1, open_session)
-receive channel_event(chat-1, session_ready); check protocol_version == 10; apply checkpoint
+receive channel_event(chat-1, session_ready); check protocol_version == 11; apply checkpoint
 receive channel_event(chat-1, runtime_state); apply snapshot
 send channel_command(chat-1, scene_task_start) with a fresh turn_id
 receive/render events

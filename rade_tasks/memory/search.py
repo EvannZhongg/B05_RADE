@@ -8,6 +8,36 @@ from pathlib import Path
 from .migrations import SCHEMA_VERSION, current_schema_version
 
 
+def _sources(db: sqlite3.Connection, memory_id: str) -> dict:
+    reflections = set()
+    profiles = {}
+    for row in db.execute(
+        """SELECT d.document_type, d.content FROM knowledge_evidence e
+           JOIN raw_documents d ON d.document_id = e.source_id
+           WHERE e.subject_type = 'memory' AND e.subject_id = ? AND e.source_type = 'raw_document'
+             AND d.document_type = 'reflection'""", (memory_id,),
+    ):
+        reflection = json.loads(row["content"])
+        reflections.add(reflection["reflection_id"])
+        for evidence in reflection.get("evidence", []):
+            profile = evidence["profile"]
+            profiles[json.dumps(profile, sort_keys=True)] = profile
+    for row in db.execute(
+        """SELECT submitted.payload_json FROM knowledge_evidence e
+           JOIN interaction_events completed ON e.source_type = 'interaction_event' AND completed.event_id = e.source_id
+           JOIN interaction_events submitted ON submitted.scene_run_id = completed.scene_run_id
+             AND submitted.event_type = 'job_submitted'
+             AND json_extract(submitted.payload_json, '$.job_id') = json_extract(completed.payload_json, '$.job_id')
+           WHERE e.subject_type = 'memory' AND e.subject_id = ?""", (memory_id,),
+    ):
+        details = json.loads(row[0]).get("details", {})
+        if {"strategy_id", "config_id", "version", "parameters", "seed"} <= details.keys():
+            profile = {key: details[key] for key in ("strategy_id", "config_id", "version")}
+            profile.update(parameters=json.loads(details["parameters"]), seed=int(details["seed"]))
+            profiles[json.dumps(profile, sort_keys=True)] = profile
+    return {"source_reflection_ids": sorted(reflections), "strategy_profiles": list(profiles.values())}
+
+
 def search_memories(database: Path, scope: dict[str, str], query: str, limit: int) -> list[dict]:
     if current_schema_version(database) != SCHEMA_VERSION:
         return []
@@ -21,8 +51,12 @@ def search_memories(database: Path, scope: dict[str, str], query: str, limit: in
                  AND json_extract(r.scene_scope_json, '$.worker_capacity') = ?
                  AND json_extract(r.scene_scope_json, '$.candidate_density') = ?
                  AND NOT EXISTS (
-                     SELECT 1 FROM reflections f JOIN knowledge_revisions k ON k.knowledge_id = f.knowledge_id
-                     WHERE f.reflection_id = m.source_reflection_id AND k.status = 'conflicted'
+                     SELECT 1 FROM knowledge_evidence e
+                     JOIN raw_documents d ON e.source_type = 'raw_document' AND d.document_id = e.source_id
+                     JOIN reflections f ON f.reflection_id = json_extract(d.content, '$.reflection_id')
+                     JOIN knowledge_revisions k ON k.knowledge_id = f.knowledge_id
+                     WHERE e.subject_type = 'memory' AND e.subject_id = m.memory_id
+                       AND d.document_type = 'reflection' AND k.status = 'conflicted'
                        AND k.version = (SELECT MAX(version) FROM knowledge_revisions WHERE knowledge_id = k.knowledge_id)
                  )
                ORDER BY m.created_at DESC, m.memory_id""",
@@ -38,6 +72,7 @@ def search_memories(database: Path, scope: dict[str, str], query: str, limit: in
                                              "confidence", "status", "source_scene_run_id")}
             item["scenario_features"] = json.loads(row["scenario_features_json"])
             item["applicable_conditions"] = json.loads(row["applicable_conditions_json"])
+            item.update(_sources(db, row["memory_id"]))
             same_scale = json.loads(row["scene_scope_json"])["task_scale"] == scope["task_scale"]
             item["same_scale"] = same_scale
             found.append(item)
@@ -72,4 +107,5 @@ def explain_memory(database: Path, memory_id: str, version: int | None) -> dict:
             # Source IDs allow inspection without returning a large raw matrix or full Journal payload.
             evidence.append({**ref, "available": True})
         return {"memory_id": memory_id, "version": row["version"],
-                "source_scene_run_id": row["source_scene_run_id"], **memory, "evidence": evidence}
+                "source_scene_run_id": row["source_scene_run_id"], **memory, "evidence": evidence,
+                **_sources(db, memory_id)}

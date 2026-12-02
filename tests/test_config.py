@@ -81,6 +81,18 @@ class ConfigTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         load_scene_task_config(path)
 
+    def test_scene_experience_input_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "agent_config.json"
+            path.write_text('{}', encoding="utf-8")
+            self.assertEqual(load_scene_task_config(path).memory_max_input_tokens, 16384)
+            path.write_text('{"memory":{"max_input_tokens":6000}}', encoding="utf-8")
+            self.assertEqual(load_scene_task_config(path).memory_max_input_tokens, 6000)
+            for limit in (True, 0, -1, 1.5, "6000", None):
+                path.write_text(json.dumps({"memory": {"max_input_tokens": limit}}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "memory.max_input_tokens"):
+                    load_scene_task_config(path)
+
     def test_initializes_packaged_default_configs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config_directory = Path(directory) / "RADE"

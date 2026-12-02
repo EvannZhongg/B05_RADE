@@ -22,7 +22,7 @@ it('shares protocol defaults while keeping initial UI state separate', () => {
 
 const READY = {
   type: 'session_ready' as const,
-  protocol_version: 10 as const,
+  protocol_version: 11 as const,
   session_id: 'abc12345-0000',
   provider: 'deepseek',
   model: 'deepseek/deepseek-chat',

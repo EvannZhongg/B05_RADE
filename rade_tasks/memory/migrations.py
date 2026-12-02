@@ -7,7 +7,7 @@ from pathlib import Path
 from .database import transaction
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _read_schema() -> str:

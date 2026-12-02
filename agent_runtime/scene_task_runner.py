@@ -164,7 +164,8 @@ class SceneTaskRunner:
                 if mode == "norethink":
                     jobs = JobManager(session)
                     jobs.set_update_callback(self.callbacks.on_job_update)
-                    experiments = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files)
+                    experiments = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files,
+                                                   strategy_directory=self._config_path.parent / "strategies")
                     session.add_item("user", json.dumps(prompt, ensure_ascii=False, indent=2),
                                      timestamp_utc=datetime.now(timezone.utc))
                     self.callbacks.on_phase("running", ())
@@ -280,6 +281,12 @@ class SceneTaskRunner:
             startup_failed = assembling
             task.update(status="failed", error=asdict(runtime_error_info(error)))
         finally:
+            experience_started = monotonic()
+            task["solving_elapsed_seconds"] = experience_started - started_at
+            task["experience"] = {"status": "skipped", "memory_ids": [], "elapsed_seconds": 0.0, "error": None}
+            summarize = task["status"] == "completed" and plane is not None and plane.scene_memory is not None
+            if summarize:
+                task["experience"] = {**task["experience"], "status": "processing"}
             try:
                 if jobs is not None and task["status"] not in {"completed", "timed_out"}:
                     jobs.cancel_and_discard(task_id)
@@ -294,7 +301,8 @@ class SceneTaskRunner:
                         self._memory_database, session, task, files=files, scene=scene,
                         reflections_database=self._memory_database, output_directory=output_directory,
                     )
-                    if task["status"] == "completed" and plane is not None and plane.scene_memory is not None:
+                    if summarize:
+                        self.callbacks.on_phase("running", ())
                         execution_control.raise_if_cancelled()
                         plane.scene_memory.on_call = lambda call: session.auxiliary_model_completed(
                             call, model=plane.provider.model_name, turn_id=task_id,
@@ -302,13 +310,28 @@ class SceneTaskRunner:
                         summary = plane.scene_memory.summarize(
                             self._memory_database, task_id, check_cancelled=execution_control.raise_if_cancelled,
                         )
+                        task["experience"] = {
+                            "status": "empty" if summary.status == "completed" and not summary.memory_ids else summary.status,
+                            "memory_ids": list(summary.memory_ids), "elapsed_seconds": monotonic() - experience_started,
+                            "error": summary.error,
+                        }
                         if summary.status == "failed":
                             warnings.append(f"Scene experience summary failed: {summary.error}")
                 except AgentCancelled:
+                    task["experience"] = {"status": "cancelled", "memory_ids": [],
+                                          "elapsed_seconds": monotonic() - experience_started,
+                                          "error": "Scene task budget expired during experience summary"}
                     warnings.append("Scene task budget expired during experience summary")
                 except Exception as error:
+                    task["experience"] = {"status": "failed", "memory_ids": [],
+                                          "elapsed_seconds": monotonic() - experience_started, "error": str(error)}
                     warnings.append(f"Scene experience archival failed: {error}")
             finally:
+                task["elapsed_seconds"] = monotonic() - started_at
+                try:
+                    session.record_application_event("scene_task", task.copy())
+                except (OSError, ValueError) as error:
+                    warnings.append(f"Could not persist scene experience status: {error}")
                 try:
                     if mode == "norethink" and jobs is not None:
                         jobs.close()

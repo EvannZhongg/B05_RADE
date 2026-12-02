@@ -134,6 +134,22 @@ class OpenAIProviderTest(unittest.TestCase):
                     LLMRequest("Return JSON", (Message("user", "ping"),)),
                 ))
 
+    def test_json_object_request_uses_each_native_api_format(self):
+        request = LLMRequest("Return JSON", (Message("user", "ping"),), json_output=True)
+        for api, events in (
+            ("responses", [response_event([output_message('{"memories":[]}')])]),
+            ("chat_completions", [chat_chunk({"content": '{"memories":[]}'}, finish="stop")]),
+        ):
+            with self.subTest(api=api), self.transport(events) as requests:
+                self.provider(api=api).stream(request, lambda _: None)
+                body = json.loads(requests[0].content)
+                self.assertEqual(body["text"]["format"] if api == "responses" else body["response_format"], {"type": "json_object"})
+
+    def test_unlisted_compatible_model_does_not_claim_schema_support(self):
+        provider = OpenAIProvider(model="qwen3.8-27b", api="chat_completions", max_context_tokens=131072)
+        self.assertFalse(provider.supports_response_schema)
+        self.assertTrue(self.provider().supports_response_schema)
+
     def test_streams_text_and_reasoning_but_uses_completed_content(self):
         events = [
             {"type": "response.reasoning_summary_text.delta", "delta": "Thinking"},

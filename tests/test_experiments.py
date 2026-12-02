@@ -511,7 +511,8 @@ class TestExperimentBridge(BridgeTestCase):
         restored = bridge.host.sessions.store.load(session.session_id)
         assert next(event.payload for event in reversed(restored.journal)
                     if event.event_type == "application_scene_task") == result
-        assert restored.journal[-1].event_type == "memory_completed"
+        assert restored.journal[-1].event_type == "application_scene_task"
+        assert any(event.event_type == "memory_completed" for event in restored.journal)
         assert restored.journal[-1].payload["status"] == "completed"
         jobs = JobManager(restored)
         self.addCleanup(jobs.close)
@@ -551,12 +552,15 @@ class TestExperimentBridge(BridgeTestCase):
                 return LLMResponse(content=None, tool_calls=(ToolCall(
                     "explain", "knowledge_explain", {"id": knowledge["knowledge_id"], "version": 1},
                 ),))
-            assert results["explain"]["recent_evidence"] == [reflection]
+            expected = {**reflection, "evidence": [
+                {**item, "profile": {**item["profile"], "available": True}} for item in reflection["evidence"]
+            ]}
+            assert results["explain"]["recent_evidence"] == [expected]
             if "reuse" not in results:
                 profile = knowledge["alternative"]
                 return LLMResponse(content=None, tool_calls=(ToolCall("reuse", "experiment_run", {
                     "strategy_id": profile["strategy_id"], "config_id": profile["config_id"],
-                    "parameters": profile["parameters"], "seed": profile["seed"],
+                    "parameters": profile["parameters"], "seed": profile["seed"], "version": profile["version"],
                 }),))
             return LLMResponse(content="Found prior evidence")
 

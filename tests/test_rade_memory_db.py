@@ -50,7 +50,7 @@ def test_empty_database_initializes_only_new_tables(tmp_path):
 
     initialize_database(path)
 
-    assert current_schema_version(path) == 1
+    assert current_schema_version(path) == 2
     with closing(connect_database(path)) as db:
         assert NEW_TABLES <= _tables(db)
         assert "reflections" not in _tables(db)
@@ -227,4 +227,4 @@ def test_failed_migration_rolls_back_tables_version_and_preserves_reflections(tm
     assert service.explain(reflection["reflection_id"]) == reflection
 
     initialize_database(path)
-    assert current_schema_version(path) == 1
+    assert current_schema_version(path) == 2

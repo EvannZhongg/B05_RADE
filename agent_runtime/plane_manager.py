@@ -213,7 +213,8 @@ class ExecutionPlaneManager:
                 mcp=mcp,
                 subagents=subagents,
                 jobs=jobs,
-                experiments=ExperimentRunner(BUILTIN_STRATEGIES, jobs, files),
+                experiments=ExperimentRunner(BUILTIN_STRATEGIES, jobs, files,
+                                             strategy_directory=self._agent_config_path.parent / "strategies"),
                 skills=skills,
                 plan=session.plan,
                 hooks=plane.hooks,
@@ -236,8 +237,9 @@ class ExecutionPlaneManager:
                 tools=tools,
                 context=context,
             )
-            if load_scene_task_config(self._agent_config_path).memory_enabled:
-                plane.scene_memory = MemorySummarizer(main_provider)
+            scene_config = load_scene_task_config(self._agent_config_path)
+            if scene_config.memory_enabled:
+                plane.scene_memory = MemorySummarizer(main_provider, max_input_tokens=scene_config.memory_max_input_tokens)
             plane.agent = agent
             plane.tool_context = context
             plane.context_window = agent.context_window()

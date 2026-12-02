@@ -64,7 +64,6 @@ CREATE TABLE memories (
     memory_id TEXT PRIMARY KEY,
     memory_type TEXT NOT NULL,
     source_scene_run_id TEXT REFERENCES scene_runs (scene_run_id),
-    source_reflection_id TEXT,
     title TEXT NOT NULL,
     summary TEXT,
     problem TEXT,

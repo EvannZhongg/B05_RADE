@@ -1201,7 +1201,8 @@ class InterruptedTurnTest(BridgeTestCase):
             self.assertEqual(db.execute("SELECT status, final_expected_value FROM scene_runs").fetchone(),
                              ("timed_out", 8))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM raw_documents WHERE document_type = 'final_result'").fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM summary_runs").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT status FROM summary_runs WHERE summary_method = 'deterministic'").fetchone()[0], "completed")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM memories").fetchone()[0], 1)
 
     def test_baseline_config_is_reloaded_for_both_scene_modes(self) -> None:
         message = {"turn_id": "initial", "scene_input": "scene1_0_2_2.json", "mode": "norethink"}
@@ -1259,14 +1260,14 @@ class InterruptedTurnTest(BridgeTestCase):
 
         terminal = emitted(self.stdout)[-1]
         self.assertEqual(terminal["type"], "scene_task_completed")
-        self.assertEqual(terminal["runtime"]["runtime_warnings"], [
-            "Scene task budget expired during experience summary",
-        ])
+        self.assertEqual(terminal["runtime"]["runtime_warnings"], [])
+        self.assertEqual(terminal["task"]["experience"]["status"], "completed")
         memory_call, = [event for event in self.session.journal if event.event_type == "memory_completed"]
         self.assertEqual(memory_call.payload["status"], "cancelled")
         with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM memories").fetchone()[0], 0)
-            self.assertEqual(db.execute("SELECT status FROM summary_runs").fetchone()[0], "failed")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM memories").fetchone()[0], 1)
+            self.assertEqual(dict(db.execute("SELECT summary_method, status FROM summary_runs")),
+                             {"llm_extended": "failed", "deterministic": "completed"})
 
     def test_failed_turn_archives_evidence_without_summary(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)

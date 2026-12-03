@@ -37,3 +37,8 @@ SUMMARY_SCHEMA = _object({
         }),
     },
 })
+
+SUMMARY_SCHEMA["properties"]["memories"]["items"]["properties"]["revision_of"] = {
+    "type": ["string", "null"],
+    "description": "Existing memory ID to revise when this evidence updates the same rule; null for a distinct lesson.",
+}

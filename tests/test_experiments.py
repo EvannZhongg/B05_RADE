@@ -95,7 +95,7 @@ def test_invalid_results_and_process_errors_are_recorded(experiment_run, mode, s
     result = runner.get(experiment_id)
     assert result["status"] == status, result
     assert result["valid"] is (False if status == "invalid" else None)
-    assert diagnostic in result["diagnostic"]["message"]
+    assert diagnostic.casefold() in result["diagnostic"]["message"].casefold()
     if mode == "timeout":
         assert result["diagnostic"]["timed_out_by"] == "profile"
         assert result["diagnostic"]["profile_timeout_seconds"] == 1
@@ -312,6 +312,7 @@ def test_solver_uses_remaining_budget_when_its_job_starts(experiment_run):
     assert runner.get(active["experiment_id"])["diagnostic"] == {
         "code": "solver_timeout", "message": "Exceeded 0.25 seconds",
         "profile_timeout_seconds": 10, "budget_remaining_seconds": .25, "timed_out_by": "budget",
+        "phase": "executing",
     }
     assert runner.get(expired["experiment_id"])["diagnostic"]["budget_remaining_seconds"] == 0
 
@@ -555,7 +556,10 @@ class TestExperimentBridge(BridgeTestCase):
                     "explain", "knowledge_explain", {"id": knowledge["knowledge_id"], "version": 1},
                 ),))
             expected = {**reflection, "evidence": [
-                {**item, "profile": {**item["profile"], "available": True}} for item in reflection["evidence"]
+                {**item, "profile": {**item["profile"], "available": True, "validation": {
+                    "current_scene": "untested", "validated_shapes": [[2, 2]],
+                    "failed_shapes": [], "version_failed_shapes": [], "generalization": "unverified",
+                }}} for item in reflection["evidence"]
             ]}
             assert results["explain"]["recent_evidence"] == [expected]
             if "reuse" not in results:

@@ -15,6 +15,7 @@ from agent_core.atomic import atomic_write_bytes
 from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
 from rade_tasks.knowledge import KnowledgeService
 from rade_tasks.memory.migrations import initialize_database
+from rade_tasks.memory.summaries import summarize_budget_limited_run
 from rade_tasks.results import select_result
 
 from .callbacks import RuntimeCallbacks
@@ -284,7 +285,7 @@ class SceneTaskRunner:
             experience_started = monotonic()
             task["solving_elapsed_seconds"] = experience_started - started_at
             task["experience"] = {"status": "skipped", "memory_ids": [], "elapsed_seconds": 0.0, "error": None}
-            summarize = task["status"] == "completed" and plane is not None and plane.scene_memory is not None
+            summarize = task["status"] in {"completed", "timed_out"} and plane is not None and plane.scene_memory is not None
             if summarize:
                 task["experience"] = {**task["experience"], "status": "processing"}
             try:
@@ -303,13 +304,22 @@ class SceneTaskRunner:
                     )
                     if summarize:
                         self.callbacks.on_phase("running", ())
-                        execution_control.raise_if_cancelled()
-                        plane.scene_memory.on_call = lambda call: session.auxiliary_model_completed(
-                            call, model=plane.provider.model_name, turn_id=task_id,
-                        )
-                        summary = plane.scene_memory.summarize(
-                            self._memory_database, task_id, check_cancelled=execution_control.raise_if_cancelled,
-                        )
+                        control.raise_if_cancelled()
+                        if task["status"] == "timed_out" or deadline_reached():
+                            summary = summarize_budget_limited_run(self._memory_database, task_id)
+                        else:
+                            plane.scene_memory.on_call = lambda call: session.auxiliary_model_completed(
+                                call, model=plane.provider.model_name, turn_id=task_id,
+                            )
+                            try:
+                                summary = plane.scene_memory.summarize(
+                                    self._memory_database, task_id, check_cancelled=execution_control.raise_if_cancelled,
+                                )
+                            except AgentCancelled:
+                                control.raise_if_cancelled()
+                                if not deadline_reached():
+                                    raise
+                                summary = summarize_budget_limited_run(self._memory_database, task_id)
                         task["experience"] = {
                             "status": "empty" if summary.status == "completed" and not summary.memory_ids else summary.status,
                             "memory_ids": list(summary.memory_ids), "elapsed_seconds": monotonic() - experience_started,
@@ -320,8 +330,7 @@ class SceneTaskRunner:
                 except AgentCancelled:
                     task["experience"] = {"status": "cancelled", "memory_ids": [],
                                           "elapsed_seconds": monotonic() - experience_started,
-                                          "error": "Scene task budget expired during experience summary"}
-                    warnings.append("Scene task budget expired during experience summary")
+                                          "error": "Experience summary cancelled"}
                 except Exception as error:
                     task["experience"] = {"status": "failed", "memory_ids": [],
                                           "elapsed_seconds": monotonic() - experience_started, "error": str(error)}

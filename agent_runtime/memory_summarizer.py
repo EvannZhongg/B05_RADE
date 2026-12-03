@@ -87,6 +87,7 @@ class MemorySummarizer:
             def request_for(items):
                 return replace(base_request, messages=(Message("user", _json({
                     "scene_run": _model_run(evidence.scene_run), "evidence": items,
+                    "existing_memories": _safe(evidence.existing_memories),
                 })),))
 
             request = request_for(selected)
@@ -109,5 +110,8 @@ class MemorySummarizer:
                 raise SummaryError("model returned empty content")
             memories = validate_output(response.content,
                                         {(item["source_type"], item["source_id"]) for item in selected})
+            for memory in memories:
+                if memory.get("revision_of") and memory["revision_of"] not in {item["memory_id"] for item in evidence.existing_memories}:
+                    raise SummaryError("revision_of must reference a supplied existing memory")
         cancelled()
         return memories

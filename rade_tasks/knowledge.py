@@ -13,6 +13,7 @@ from .evaluation import evaluate
 from .experiments import ExperimentRecord
 from .scene import SceneState
 from .memory.search import explain_memory, search_memories
+from .memory.migrations import SCHEMA_VERSION, current_schema_version
 
 
 EXPECTED_VALUE_EFFECTS = ("improved", "regressed", "unchanged")
@@ -92,6 +93,41 @@ def scene_scope(scene: SceneState) -> dict[str, str]:
         "task_scale": "small" if tasks < 100 else "large",
         "worker_capacity": "below_task_count" if workers < tasks else "at_least_task_count",
         "candidate_density": "sparse" if density < 0.25 else "dense",
+    }
+
+
+def profile_validation(profile: dict, observations: list[dict], scene_digest: str) -> dict:
+    """Separate measured scene applicability from loadable execution snapshots."""
+    current, shapes, failures, version_failures = set(), set(), set(), set()
+    for observation in observations:
+        details, result = observation["details"], observation["result_summary"]
+        shape = tuple(json.loads(details["scene_shape"])) if "scene_shape" in details else None
+        if (details.get("strategy_id") == profile["strategy_id"] and details.get("version") == profile["version"]
+                and result.get("status") in {"failed", "invalid"} and shape is not None):
+            version_failures.add(shape)
+        if any(details.get(key) != profile[key] for key in ("strategy_id", "config_id", "version")):
+            continue
+        if json.loads(details.get("parameters", "{}")) != profile["parameters"] or int(details.get("seed", -1)) != profile["seed"]:
+            continue
+        status = result.get("status")
+        validated = status == "completed" and result.get("valid") is True
+        failed = status in {"failed", "invalid"}
+        if shape is not None:
+            if validated:
+                shapes.add(shape)
+            elif failed:
+                failures.add(shape)
+        if details.get("scene_digest") == scene_digest:
+            if validated:
+                current.add("validated")
+            elif failed:
+                current.add("failed")
+    return {
+        "current_scene": "conflicted" if len(current) > 1 else next(iter(current), "untested"),
+        "validated_shapes": [list(shape) for shape in sorted(shapes)],
+        "failed_shapes": [list(shape) for shape in sorted(failures)],
+        "version_failed_shapes": [list(shape) for shape in sorted(version_failures)],
+        "generalization": "unverified",
     }
 
 
@@ -231,6 +267,24 @@ class KnowledgeService:
             raise ValueError("query must be text of at most 500 characters")
         knowledge = self._query_comparisons(scene, limit=limit)
         return {"knowledge": knowledge, "memories": search_memories(self._database, scene_scope(scene), query, limit)}
+
+    def strategy_observations(self, profile: dict) -> list[dict]:
+        """Return execution evidence, not an inferred guarantee of generalization."""
+        if current_schema_version(self._database) != SCHEMA_VERSION:
+            return []
+        with closing(sqlite3.connect(self._database)) as db:
+            rows = db.execute(
+                """SELECT s.payload_json, t.payload_json FROM interaction_events s
+                   JOIN interaction_events t ON t.scene_run_id = s.scene_run_id
+                     AND json_extract(t.payload_json, '$.job_id') = json_extract(s.payload_json, '$.job_id')
+                   WHERE s.event_type = 'job_submitted' AND t.event_type = 'job_completed'
+                     AND json_extract(s.payload_json, '$.details.strategy_id') = ?
+                     AND json_extract(s.payload_json, '$.details.version') = ?""",
+                (profile["strategy_id"], profile["version"]),
+            ).fetchall()
+        return [{"details": json.loads(submitted)["details"],
+                 "result_summary": json.loads(terminal).get("result_summary") or {}}
+                for submitted, terminal in rows]
 
     def _query_comparisons(self, scene: SceneState, *, limit: int) -> list[dict]:
         if type(limit) is not int or not 1 <= limit <= 20:

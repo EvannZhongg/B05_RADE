@@ -32,7 +32,8 @@ def test_search_and_explain_preserve_candidate_status_and_evidence(archive):
     detail = service.explain(memory_id)
     assert detail["version"] == 1 and detail["source_scene_run_id"] == "run-a"
     assert detail["evidence"][0]["available"] is True
-    assert service.search(scene, query="sparse strategy")["memories"] == [memory]
+    matched, = service.search(scene, query="sparse strategy")["memories"]
+    assert matched["memory_id"] == memory_id and matched["match_score"] == 1
     assert service.search(scene, query="unrelated")["memories"] == []
 
 

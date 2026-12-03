@@ -2,6 +2,7 @@
 
 from ..base import JSONValue, Tool, ToolDefinition
 from ..context import ToolExecutionContext
+from ...turn_control import TurnControl
 
 
 class JobControlTool(Tool):
@@ -17,8 +18,9 @@ class JobControlTool(Tool):
                 "Manage background jobs in this session. Supply job_id for one job, "
                 "or group_id with cancel to cancel every job in an experiment batch. "
                 "Active job IDs and statuses are provided automatically in the "
-                "[Active Jobs] context. get returns one execution "
-                "snapshot, including terminal jobs; cancel requests cancellation "
+                "[Active Jobs] context. get waits for an active job to reach a terminal state "
+                "without additional model calls, then returns its snapshot. New user steering interrupts the wait. "
+                "cancel requests cancellation "
                 "and returns the current snapshot (running work may still be stopping). "
                 "Snapshots include original details, elapsed_seconds excluding queue "
                 "time, bounded progress, error and result_summary, never full output "
@@ -68,4 +70,11 @@ class JobControlTool(Tool):
         if not isinstance(job_id, str) or not job_id.strip():
             raise ValueError("job_control get/cancel requires a non-empty 'job_id'")
         snapshot = jobs.get(job_id) if action == "get" else jobs.cancel(job_id)
+        if action == "get":
+            while snapshot.status in {"submitted", "running"}:
+                if context.cancellation is not None:
+                    context.cancellation.raise_if_cancelled()
+                    if isinstance(context.cancellation, TurnControl) and context.cancellation.has_pending_steering:
+                        return {"job": snapshot.to_dict(), "wait_interrupted_by": "steering"}
+                snapshot = jobs.wait_for_job(job_id)
         return {"job": snapshot.to_dict()}

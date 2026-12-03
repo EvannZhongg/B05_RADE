@@ -14,7 +14,7 @@ from agent_runtime.experiments import ExperimentRunner
 from agent_runtime.scene_task_runner import SceneTaskRunner
 from agent_runtime.scene_tool import SceneToolContext
 from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
-from rade_tasks.execution import ExecutionResult, execute_strategy
+from rade_tasks.execution import ExecutionResult
 from rade_tasks.knowledge import KnowledgeService
 from rade_tasks.memory.summaries import SummaryResult
 
@@ -31,7 +31,9 @@ def scene_run(tmp_path, monkeypatch):
     files = Workspace(tmp_path / "files")
     session = Session("run")
     runner = SceneTaskRunner(RuntimeCallbacks(), KnowledgeService(tmp_path / "knowledge.sqlite3"), config)
-    clock = SimpleNamespace(now=monotonic())
+    # The runner's synthetic deadline is advanced explicitly by each test.
+    # Keep real subprocess setup/scheduling from expiring that synthetic budget.
+    clock = SimpleNamespace(now=monotonic() + 3600)
     monkeypatch.setattr("agent_runtime.scene_task_runner.monotonic", lambda: clock.now)
     jobs = JobManager(session)
     experiments = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files)
@@ -136,15 +138,17 @@ def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, va
 
 
 @pytest.mark.parametrize("mode", ["rethink", "norethink"])
-def test_completed_baseline_is_exported_when_deadline_prevents_reflection(scene_run, monkeypatch, mode):
+def test_completed_baseline_is_exported_when_deadline_prevents_reflection(scene_run, mode):
+    from agent_core import JobStatusEvent
     run = scene_run
 
-    def finish_at_deadline(*args):
-        result = execute_strategy(*args)
-        run.clock.now += 5
-        return result
+    def finish_at_deadline(event, _turn_id):
+        # Advance only after the allocation and terminal Job state are durable.
+        if isinstance(event, JobStatusEvent) and event.kind == "experiment" and event.status == "completed":
+            run.clock.now += 5
 
-    monkeypatch.setattr("agent_runtime.experiments.execute_strategy", finish_at_deadline)
+    run.runner.callbacks = RuntimeCallbacks(on_event=finish_at_deadline)
+    run.jobs.set_update_callback(run.runner.callbacks.on_job_update)
     outcome = run.run(mode)
     assert outcome.task["status"] == "timed_out"
     assert outcome.task["expected_value"] == outcome.task["baseline_expected_value"] == 10

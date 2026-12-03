@@ -29,7 +29,8 @@ class ExperimentRunTool(Tool):
                 "When reusing knowledge, also supply its exact version; only available versions can execute. "
                 "To submit new or edited Python code, put source_path, description, parameter_schema "
                 "and profiles with strategy_id in the batch registrations list (one per strategy_id); "
-                "function defaults to solve(scene, parameters, *, seed), returning one zero-based "
+                "Derive all seeds from the incoming scene; reusable code must not embed allocations from a previous scene. "
+                "The function defaults to solve(scene, parameters, *, seed), returning one zero-based "
                 "task index per original row of scene.P, assigning every processing unit. Each profile declares parameters, seed and "
                 "timeout_seconds. The runtime registers an immutable execution version including source and profiles. "
                 "Reusing an authored strategy_id updates future experiments; built-in IDs cannot be replaced. "
@@ -39,7 +40,8 @@ class ExperimentRunTool(Tool):
                 "defaults and must satisfy parameter_schema; seed can also be overridden. "
                 "Returns batch_id, registrations and per-request experiment_id or rejection. "
                 "Cancel one experiment with job_control(job_id), or the whole batch with job_control(action=cancel, group_id=batch_id). "
-                "Every experiment shares the scene deadline, including time waiting for resources. "
+                "timeout_seconds covers the experiment from submission, including queue and resource wait. "
+                "Every experiment also shares the scene deadline. "
                 "Job completion automatically delivers validity, "
                 "metrics, diagnostics, actual configuration and result_ref, with a bounded comparison to the scene "
                 "baseline or optional baseline_experiment_id. No follow-up query is needed; the Agent waits for "
@@ -78,7 +80,12 @@ class ExperimentRunTool(Tool):
         try:
             Draft202012Validator(self.definition(context).parameters).validate(arguments)
         except ValidationError as error:
-            raise ValueError(f"{error.message}. Use {{experiments: [{{strategy_id, config_id?, "
+            path = ("/".join(map(str, error.absolute_path)) or "$")[:160]
+            detail = str(error.validator_value)[:160]
+            if error.validator == "additionalProperties" and isinstance(error.instance, dict):
+                detail = "unexpected fields: " + ", ".join(sorted(error.instance.keys() - error.schema.get("properties", {}).keys()))[:160]
+            raise ValueError(f"Invalid experiment_run at {path}: schema rule {error.validator}. "
+                             f"Constraint: {detail}. Use {{experiments: [{{strategy_id, config_id?, "
                              "version?, parameters?, seed?}}], registrations?: [...] }.") from error
         turn_id = context.session.current_turn_id
         if turn_id is None:

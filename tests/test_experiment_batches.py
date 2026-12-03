@@ -357,8 +357,9 @@ def test_one_solver_failure_or_profile_timeout_does_not_cancel_siblings(run):
     modes = ["good", "invalid", "error", "timeout"]
     definition = registration(parameter_schema={
         "type": "object", "properties": {"mode": {"enum": modes}}, "required": ["mode"],
-    }, profiles={"default": {"parameters": {"mode": "good"}, "seed": 42, "timeout_seconds": 1}})
-    batch = submit(run, [trial(parameters={"mode": mode}) for mode in modes], registrations=[definition])
+    }, profiles={mode: {"parameters": {"mode": mode}, "seed": 42,
+                        "timeout_seconds": 1 if mode == "timeout" else 10} for mode in modes})
+    batch = submit(run, [trial(config_id=mode) for mode in modes], registrations=[definition])
     jobs.wait_for_turn(turn_id)
     results = [runner.get(item["experiment_id"]) for item in batch["experiments"]]
     assert [result["status"] for result in results] == ["completed", "invalid", "failed", "timed_out"]

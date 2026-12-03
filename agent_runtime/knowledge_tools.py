@@ -3,7 +3,7 @@
 from typing import cast
 
 from agent_core.tools import JSONValue, Tool, ToolDefinition, ToolExecutionContext
-from rade_tasks.knowledge import EXPECTED_VALUE_EFFECTS, ReflectionProposal, ReflectionSource
+from rade_tasks.knowledge import EXPECTED_VALUE_EFFECTS, ReflectionProposal, ReflectionSource, profile_validation
 
 from .scene_tool import SceneToolContext
 
@@ -14,7 +14,12 @@ class _KnowledgeTool(Tool):
             return [self.resolve_profiles(item, context) for item in value]
         if isinstance(value, dict):
             if {"strategy_id", "config_id", "version", "parameters", "seed"} <= value.keys():
-                return context.experiments.strategies.availability(value)
+                profile = context.experiments.strategies.availability(value)
+                observations = context.knowledge.strategy_observations(value)
+                observations.extend({"details": job.details, "result_summary": job.result_summary or {}}
+                                    for job in context.session.jobs.values() if job.kind == "experiment")
+                profile["validation"] = profile_validation(value, observations, context.scene.digest)
+                return profile
             return {key: self.resolve_profiles(item, context) for key, item in value.items()}
         return value
 
@@ -38,9 +43,13 @@ class KnowledgeQueryTool(_KnowledgeTool):
                 "task scale are candidates for testing on the current scene. Observations describe the "
                 "effect of the alternative relative to the reference. Reuse the returned configuration's "
                 "parameters and seed along with strategy_id, config_id and exact version when testing it. "
-                "Check available before execution: unavailable profiles remain historical evidence and cannot run. "
+                "available only confirms the code and configuration can be loaded; it does not validate scene compatibility. "
+                "Inspect validation.current_scene and validated_shapes/failed_shapes. Untested scene shapes require testing; "
+                "version_failed_shapes also reports failures of this code version under other configurations. "
+                "do not repeat a failed configuration without editing it. No cross-scene generalization is guaranteed. "
                 "Memories are unvalidated hypotheses, including failure lessons; test them with current-scene experiments. "
-                "The optional query searches candidate memory text; omit it for structural scene matching."
+                "The optional query ranks candidate text by matching terms (any term can match), including scene categories. "
+                "Results are compact and bounded; use knowledge_explain for full text and execution profiles."
             ),
             parameters={
                 "type": "object",

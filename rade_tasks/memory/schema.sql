@@ -109,6 +109,13 @@ CREATE TABLE summary_runs (
 );
 CREATE INDEX summary_runs_status ON summary_runs (status);
 
+CREATE TABLE summary_memories (
+    scene_run_id TEXT NOT NULL REFERENCES scene_runs (scene_run_id),
+    summary_method TEXT NOT NULL,
+    memory_id TEXT NOT NULL REFERENCES memories (memory_id),
+    PRIMARY KEY (scene_run_id, summary_method, memory_id)
+);
+
 CREATE TABLE schema_version (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version INTEGER NOT NULL CHECK (version > 0)

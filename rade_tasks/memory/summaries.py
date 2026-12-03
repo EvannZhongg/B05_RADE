@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 from uuid import uuid4
+from hashlib import sha256
 
 from jsonschema import Draft202012Validator
 
@@ -37,6 +38,7 @@ class Evidence:
 class SceneEvidence:
     scene_run: dict[str, object]
     items: tuple[Evidence, ...]
+    existing_memories: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -81,7 +83,13 @@ def load_scene_evidence(database: Path, scene_run_id: str) -> SceneEvidence:
         items.sort(key=lambda item: (0 if item.evidence_type == "scene" else
                                     1 if isinstance(item.content, dict) and item.content.get("job_id") in important else
                                     2 if item.evidence_type == "reflection" else 3))
-        return SceneEvidence(run, tuple(items))
+        existing = db.execute(
+            """SELECT m.memory_id, m.memory_type, m.experience_rule, m.summary FROM memories m
+               JOIN scene_runs r ON r.scene_run_id = m.source_scene_run_id
+               WHERE r.scene_scope_json = ? AND m.status IN ('candidate', 'needs_review')
+               ORDER BY m.updated_at DESC LIMIT 5""", (run["scene_scope_json"],),
+        ).fetchall()
+        return SceneEvidence(run, tuple(items), tuple(dict(row) for row in existing))
     finally:
         db.close()
 
@@ -114,15 +122,15 @@ def validate_output(content: str, available: set[tuple[str, str]]) -> list[dict[
     return output["memories"]
 
 
-def _memory_ids(db: sqlite3.Connection, scene_run_id: str) -> tuple[str, ...]:
-    rows = db.execute("SELECT memory_id FROM memories WHERE source_scene_run_id = ? AND summary_method = ? ORDER BY created_at, memory_id",
-                      (scene_run_id, METHOD))
+def _memory_ids(db: sqlite3.Connection, scene_run_id: str, method: str) -> tuple[str, ...]:
+    rows = db.execute("SELECT memory_id FROM summary_memories WHERE scene_run_id = ? AND summary_method = ? ORDER BY memory_id",
+                      (scene_run_id, method))
     return tuple(row[0] for row in rows)
 
 
-def _set_status(db: sqlite3.Connection, scene_run_id: str, status: str, error: str | None) -> None:
+def _set_status(db: sqlite3.Connection, scene_run_id: str, status: str, error: str | None, method: str) -> None:
     db.execute("UPDATE summary_runs SET status = ?, error_message = ?, updated_at = ? "
-               "WHERE scene_run_id = ? AND summary_method = ?", (status, error, _now(), scene_run_id, METHOD))
+               "WHERE scene_run_id = ? AND summary_method = ?", (status, error, _now(), scene_run_id, method))
 
 
 def _link_reflections(db: sqlite3.Connection, run_id: str, references: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -154,7 +162,7 @@ def _link_reflections(db: sqlite3.Connection, run_id: str, references: list[dict
     return references
 
 
-def _write_memories(db: sqlite3.Connection, run_id: str, memories: list[dict[str, object]]) -> tuple[str, ...]:
+def _write_memories(db: sqlite3.Connection, run_id: str, memories: list[dict[str, object]], method: str) -> tuple[str, ...]:
     ids = []
     for memory in memories:
         memory = {**memory, "evidence": _link_reflections(db, run_id, memory["evidence"])}
@@ -164,23 +172,65 @@ def _write_memories(db: sqlite3.Connection, run_id: str, memories: list[dict[str
                                (ref["source_id"], run_id)).fetchone()
             if found is None:
                 raise SummaryError("evidence disappeared or changed scene ownership")
-        memory_id, now = f"memory_{uuid4().hex}", _now()
+        scope = db.execute("SELECT scene_scope_json FROM scene_runs WHERE scene_run_id = ?", (run_id,)).fetchone()[0]
+        rule = " ".join(memory["experience_rule"].casefold().split())
+        conditions = sorted({" ".join(text.casefold().split()) for text in memory["applicable_conditions"]["conditions"]})
+        memory_id = "memory_" + sha256(_json([scope, memory["memory_type"], rule, conditions]).encode()).hexdigest()
+        if memory.get("revision_of"):
+            memory_id = memory["revision_of"]
+            target = db.execute(
+                """SELECT m.memory_type, r.scene_scope_json FROM memories m
+                   JOIN scene_runs r ON r.scene_run_id = m.source_scene_run_id WHERE m.memory_id = ?""", (memory_id,),
+            ).fetchone()
+            if target is None or target["memory_type"] != memory["memory_type"] or target["scene_scope_json"] != scope:
+                raise SummaryError("revision_of must reference the same memory type and observed scene scope")
+        else:
+            # An explicit revision may have changed the rule since its original identity was created.
+            for candidate in db.execute(
+                """SELECT m.memory_id, m.experience_rule, m.applicable_conditions_json FROM memories m JOIN scene_runs r
+                   ON r.scene_run_id = m.source_scene_run_id WHERE r.scene_scope_json IS ? AND m.memory_type = ?""",
+                (scope, memory["memory_type"]),
+            ):
+                prior_conditions = sorted({" ".join(text.casefold().split()) for text in json.loads(candidate["applicable_conditions_json"])["conditions"]})
+                if " ".join(candidate["experience_rule"].casefold().split()) == rule and prior_conditions == conditions:
+                    memory_id = candidate["memory_id"]
+                    break
+        previous = db.execute("SELECT version, content_json FROM memory_versions WHERE memory_id = ? ORDER BY version DESC LIMIT 1",
+                              (memory_id,)).fetchone()
+        version = previous["version"] + 1 if previous else 1
+        if previous:
+            references = {(ref["source_type"], ref["source_id"]): ref for ref in json.loads(previous["content_json"])["evidence"]}
+            references.update({(ref["source_type"], ref["source_id"]): ref for ref in memory["evidence"]})
+            memory["evidence"] = list(references.values())
+        now = _now()
+        memory["source_scene_run_id"] = run_id
         ids.append(memory_id)
         db.execute("""INSERT INTO memories (
             memory_id, memory_type, source_scene_run_id, title, summary,
             problem, cause, strategy, outcome, experience_rule, scenario_features_json,
             applicable_conditions_json, confidence, status, summary_method, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(memory_id) DO UPDATE SET
+            source_scene_run_id=excluded.source_scene_run_id, title=excluded.title, summary=excluded.summary,
+            problem=excluded.problem, cause=excluded.cause, strategy=excluded.strategy, outcome=excluded.outcome,
+            experience_rule=excluded.experience_rule, scenario_features_json=excluded.scenario_features_json,
+            applicable_conditions_json=excluded.applicable_conditions_json, confidence=excluded.confidence,
+            status=excluded.status, summary_method=excluded.summary_method, updated_at=excluded.updated_at""",
                    (memory_id, memory["memory_type"], run_id,
                     memory["title"], memory["summary"], memory["problem"], memory["cause"],
                     memory["strategy"], memory["outcome"], memory["experience_rule"],
                     _json(memory["scenario_features"]), _json(memory["applicable_conditions"]),
-                    memory["confidence"], memory["status"], METHOD, now, now))
+                    memory["confidence"], memory["status"], method, now, now))
         db.execute("""INSERT INTO memory_versions
             (memory_id, version, content_json, change_reason, evidence_json, created_at)
-            VALUES (?, 1, ?, ?, ?, ?)""",
-                   (memory_id, _json(memory), "Initial LLM summary", _json({"evidence": memory["evidence"]}), now))
+            VALUES (?, ?, ?, ?, ?, ?)""",
+                   (memory_id, version, _json(memory), "Evidence update" if previous else "Initial summary",
+                    _json({"evidence": memory["evidence"]}), now))
+        db.execute("INSERT OR IGNORE INTO summary_memories VALUES (?, ?, ?)", (run_id, method, memory_id))
         for ref in memory["evidence"]:
+            if db.execute("SELECT 1 FROM knowledge_evidence WHERE subject_type = 'memory' AND subject_id = ? AND source_type = ? AND source_id = ?",
+                          (memory_id, ref["source_type"], ref["source_id"])).fetchone():
+                continue
             db.execute("""INSERT INTO knowledge_evidence
                 (evidence_id, subject_type, subject_id, source_type, source_id, description, created_at)
                 VALUES (?, 'memory', ?, ?, ?, ?, ?)""",
@@ -189,40 +239,82 @@ def _write_memories(db: sqlite3.Connection, run_id: str, memories: list[dict[str
 
 
 def summarize_scene_run(database: Path, scene_run_id: str,
-                        generate: Callable[[SceneEvidence], list[dict[str, object]]]) -> SummaryResult:
+                        generate: Callable[[SceneEvidence], list[dict[str, object]]], *, method: str = METHOD) -> SummaryResult:
     """Serialize summary attempts and persist candidates with their source evidence."""
     evidence = load_scene_evidence(database, scene_run_id)
     with transaction(database) as db:
         prior = db.execute("SELECT status FROM summary_runs WHERE scene_run_id = ? AND summary_method = ?",
-                           (scene_run_id, METHOD)).fetchone()
+                           (scene_run_id, method)).fetchone()
         if prior is not None and prior["status"] == "completed":
-            return SummaryResult("completed", scene_run_id, _memory_ids(db, scene_run_id))
+            return SummaryResult("completed", scene_run_id, _memory_ids(db, scene_run_id, method))
         if prior is not None and prior["status"] == "processing":
             return SummaryResult("processing", scene_run_id)
         if prior is None:
             now = _now()
             db.execute("INSERT INTO summary_runs VALUES (?, ?, 'pending', NULL, ?, ?)",
-                       (scene_run_id, METHOD, now, now))
+                       (scene_run_id, method, now, now))
         reason = ("scene run is still running" if evidence.scene_run["status"] not in TERMINAL else
                   "no usable archived evidence" if not evidence.items else None)
         if reason is not None:
-            _set_status(db, scene_run_id, "skipped", reason)
+            _set_status(db, scene_run_id, "skipped", reason, method)
             return SummaryResult("skipped", scene_run_id, error=reason)
-        _set_status(db, scene_run_id, "processing", None)
+        _set_status(db, scene_run_id, "processing", None, method)
     try:
         memories = generate(evidence)
         with transaction(database) as db:
             row = db.execute("SELECT status FROM summary_runs WHERE scene_run_id = ? AND summary_method = ?",
-                             (scene_run_id, METHOD)).fetchone()
+                             (scene_run_id, method)).fetchone()
             if row is None or row["status"] != "processing":
                 raise SummaryError("summary run state changed during model call")
-            ids = _write_memories(db, scene_run_id, memories)
-            _set_status(db, scene_run_id, "completed", None)
+            ids = _write_memories(db, scene_run_id, memories, method)
+            _set_status(db, scene_run_id, "completed", None, method)
         return SummaryResult("completed", scene_run_id, ids)
     except BaseException as error:
         reason = str(error) or type(error).__name__
         with transaction(database) as db:
-            _set_status(db, scene_run_id, "failed", reason)
+            _set_status(db, scene_run_id, "failed", reason, method)
         if not isinstance(error, Exception):
             raise
         return SummaryResult("failed", scene_run_id, error=reason)
+
+
+def summarize_budget_limited_run(database: Path, scene_run_id: str) -> SummaryResult:
+    """Retain measured algorithm outcomes without starting a model after the deadline."""
+    def generate(evidence: SceneEvidence) -> list[dict]:
+        from ..scene import SceneState
+        from ..knowledge import scene_scope
+
+        scene = next((item for item in evidence.items if item.evidence_type == "scene"), None)
+        experiments = [item for item in evidence.items if item.evidence_type in EVENT_TYPES
+                       and isinstance(item.content, dict) and item.content.get("configuration")]
+        if scene is None or not experiments:
+            return []
+        selected = evidence.scene_run["selected_experiment_id"]
+        observed = next((item for item in experiments if item.content.get("job_id") == selected), experiments[-1])
+        content = observed.content
+        configuration = content["configuration"]
+        result = content.get("result_summary") or {}
+        score = (result.get("metrics") or {}).get("expected_value")
+        state = SceneState(scene.content)
+        shape = [len(state.snapshot.P), len(state.snapshot.v)]
+        strategy = {key: configuration.get(key) for key in ("strategy_id", "config_id", "version", "parameters", "seed")}
+        status = result.get("status", content.get("status"))
+        return [{
+            "memory_type": "evaluation_lesson" if score is not None else "failure_lesson",
+            "title": f"Budget-limited observation: {strategy['strategy_id']}",
+            "summary": f"Scene budget expired. Observed {status}; expected value {score}; "
+                       f"baseline {evidence.scene_run['baseline_expected_value']}; job elapsed {content.get('elapsed_seconds')} seconds.",
+            "problem": "Scene execution exhausted its budget", "cause": None,
+            "strategy": _json(strategy),
+            "outcome": _json({"status": status, "expected_value": score, "diagnostic": result.get("diagnostic")}),
+            "experience_rule": f"For shape {shape}, validate {strategy['strategy_id']}@{strategy['version']} "
+                               f"profile {strategy['config_id']} against the baseline within the scene budget; "
+                               f"the observed outcome was {status}. Other shapes and configurations remain untested.",
+            "scenario_features": scene_scope(state),
+            "applicable_conditions": {"conditions": [f"Observed shape {shape}; exact configuration requires retesting"]},
+            "confidence": 0.5, "status": "candidate" if score is not None else "needs_review",
+            "evidence": [{"source_type": observed.source_type, "source_id": observed.source_id,
+                          "description": "Measured experiment at scene deadline"}],
+        }]
+
+    return summarize_scene_run(database, scene_run_id, generate, method="deterministic")

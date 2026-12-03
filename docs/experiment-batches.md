@@ -88,7 +88,7 @@ Job 的 `completed` 表示执行回调正常返回；实验是否成功仍以领
 
 ## 资源限制
 
-线程池负责运行 Job 回调；实验进程另有每个 Bridge 进程共享的 2 个执行槽位，跨本进程内的批次及 Runner 生效。等待槽位可以取消，且消耗统一场景预算。不同 Bridge 进程各有独立槽位，不宣称是整台服务器的全局配额。
+线程池负责运行 Job 回调；实验进程另有每个 Bridge 进程共享的 2 个执行槽位，跨本进程内的批次及 Runner 生效。profile 的 `timeout_seconds` 从实验提交开始计算，包含线程排队、执行环境准备、等待槽位与求解时间，同时受场景截止时间限制。等待可以取消；过期实验不会再启动求解进程。不同 Bridge 进程各有独立槽位，不宣称是整台服务器的全局配额。
 
 每个实际求解进程树采用固定策略，无新增 Agent 配置项：
 
@@ -98,7 +98,7 @@ Job 的 `completed` 表示执行回调正常返回；实验是否成功仍以领
 | 内存 | 512 MiB 进程树总量；Windows Job committed memory / Linux `memory.max`，禁用该组 swap |
 | 进程 | 16；Windows active process limit 包括 bootstrap；Linux `pids.max` 包括线程 |
 | 求解器输出 | `max(65536, 32 × 原始处理单元数)` 字符，超出时不将完整 spool 读入父进程 |
-| 墙钟时间 | 实际启动时 `min(profile_timeout, scene_deadline - now)` |
+| 墙钟时间 | 提交时确定 `experiment_deadline = min(submitted_at + profile_timeout, scene_deadline)`；进程只使用剩余时间 |
 
 Windows 由父进程创建命名 Job Object，bootstrap 先加入再启动求解器，子孙进程继承约束；不允许 breakaway。关闭 scope 会终止剩余子孙进程。Linux 需要 cgroup v2：运行进程所在组必须允许创建子组，并已委派 cpu、memory、pids 控制器及 `cgroup.kill`。bootstrap 先加入子组，再 exec 求解器；执行结束或取消时杀死整组并清理。
 
@@ -114,7 +114,7 @@ Windows 由父进程创建命名 Job Object，bootstrap 先加入再启动求解
 | `job_control({action: "cancel", group_id: batch_id})` | 取消该批所有未结束 Job，记录 `cancellation_reason=group`；已完成结果和其他批次不变 |
 | 取消场景/Turn | 沿用 Runtime 的 Turn 取消，记录 `cancellation_reason=turn` |
 | 场景预算耗尽 | 所有实验共享同一个绝对截止时间；排队或执行中的实验报告 `timed_out`、`timed_out_by=budget` |
-| 单个 profile 超时 | 仅该实验 `timed_out`、`timed_out_by=profile`，其他实验继续 |
+| 单个 profile 超时 | 提交后累计排队与执行时间耗尽时，仅该实验 `timed_out`、`timed_out_by=profile`，其他实验继续；诊断区分等待资源与执行阶段 |
 
 取消请求与停止完成是两个时刻：运行中的 Job 会先收到 token，进程树停止后才发布终态。取消范围不会影响已持久化的注册、快照和成功结果。Core 用通用取消原因记录 deadline 引起的停止，Runtime 将它解释为实验超时，场景任务仍以服务端的预算状态决定最终 `timed_out`，不会把它报告成用户主动取消。
 

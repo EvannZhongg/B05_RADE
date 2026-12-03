@@ -8,14 +8,14 @@ from hashlib import sha256
 import pytest
 
 from rade_tasks.memory.database import connect_database, transaction
-from rade_tasks.memory.migrations import current_schema_version, initialize_database
+from rade_tasks.memory.migrations import SCHEMA_VERSION, current_schema_version, initialize_database
 from rade_tasks.knowledge import KnowledgeService
 from test_knowledge import comparison
 
 
 NEW_TABLES = {
     "scene_runs", "interaction_events", "raw_documents", "knowledge_evidence", "memories", "memory_versions",
-    "summary_runs", "schema_version",
+    "summary_runs", "summary_memories", "schema_version",
 }
 NOW = "2026-01-01T00:00:00Z"
 
@@ -50,7 +50,7 @@ def test_empty_database_initializes_only_new_tables(tmp_path):
 
     initialize_database(path)
 
-    assert current_schema_version(path) == 2
+    assert current_schema_version(path) == SCHEMA_VERSION
     with closing(connect_database(path)) as db:
         assert NEW_TABLES <= _tables(db)
         assert "reflections" not in _tables(db)
@@ -227,4 +227,4 @@ def test_failed_migration_rolls_back_tables_version_and_preserves_reflections(tm
     assert service.explain(reflection["reflection_id"]) == reflection
 
     initialize_database(path)
-    assert current_schema_version(path) == 2
+    assert current_schema_version(path) == SCHEMA_VERSION

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from math import isclose
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,13 @@ def compare_experiment(
             score - baseline_score if score is not None and baseline_score is not None else None
         ),
     }
+    delta = result["expected_value_delta"]
+    result["expected_value_effect"] = (
+        "unavailable" if delta is None else
+        "unchanged" if isclose(score, baseline_score, rel_tol=1e-12, abs_tol=1e-12) else
+        "improved" if delta > 0 else "regressed"
+    )
+    result["below_baseline"] = result["expected_value_effect"] == "regressed"
     deltas = [
         {
             "task_index": task["task_index"],

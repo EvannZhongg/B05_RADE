@@ -264,16 +264,20 @@ class ExperimentRunner:
             audit("snapshot_write_completed", {"code_digest": digest, "code_ref": str(code_ref)})
         result_ref = f"experiments/{uuid4().hex}/allocation.json"
         provenance = {"code_digest": digest, "code_ref": str(code_ref),
+                      "scene_shape": json.dumps([len(scene.state.snapshot.P), len(scene.state.snapshot.v)]),
                       "snapshot_entrypoint": entrypoint,
                       "resource_limits": json.dumps(EXPERIMENT_LIMITS.to_dict()),
                       "python": sys.version, "executable": sys.executable, "platform": platform.platform(),
                       "deadline_monotonic": str(deadline), "active_experiment_limit": str(MAX_ACTIVE_EXPERIMENTS),
                       **(details or {})}
+        experiment_deadline = min(deadline, monotonic() + profile.timeout_seconds)
+        provenance["experiment_deadline_monotonic"] = str(experiment_deadline)
+        provenance["submitted_monotonic"] = str(monotonic())
         handle = self._jobs.submit(
             "experiment", turn_id,
-            lambda job: self._execute(job, strategy, config_id, profile, scene.state.snapshot, result_ref, deadline,
+            lambda job: self._execute(job, strategy, config_id, profile, scene.state.snapshot, result_ref, experiment_deadline,
                                       baseline, code, entrypoint, provenance),
-            deadline=deadline,
+            deadline=experiment_deadline,
             details={
                 "strategy_id": strategy.strategy_id,
                 "config_id": config_id,
@@ -297,7 +301,7 @@ class ExperimentRunner:
         code: dict[str, bytes], entrypoint: str, provenance: dict,
     ) -> JobResult:
         started_at = monotonic()
-        execution_config = {}
+        execution_config = {"queue_wait_seconds": started_at - float(provenance["submitted_monotonic"])}
         with TemporaryDirectory(prefix="RADE-experiment-") as directory:
             root = Path(directory)
             for name, data in code.items():
@@ -317,9 +321,12 @@ class ExperimentRunner:
                         lambda command, timeout, request: _run_process(
                             executor, job, command, timeout, request, deadline, root, execution_config,
                             max(65536, len(scene.P) * 32),
+                            scene_deadline=float(provenance["deadline_monotonic"]),
                         ),
                     )
             except StrategyTimeout as error:
+                execution_config.setdefault("resource_wait_seconds", monotonic() - waiting_at)
+                execution_config["phase"] = "waiting_for_resources" if "started_at" not in execution_config else "executing"
                 result = ExecutionResult("timed_out", 0.0, diagnostic=error.diagnostic)
 
         job.cancellation.raise_if_cancelled()
@@ -339,7 +346,18 @@ class ExperimentRunner:
         elif result.status == "invalid":
             summary["valid"] = False
         if result.diagnostic is not None:
-            summary["diagnostic"] = result.diagnostic
+            diagnostic = dict(result.diagnostic)
+            if result.status == "timed_out":
+                diagnostic["timed_out_by"] = (
+                    "profile" if deadline < float(provenance["deadline_monotonic"]) else "budget"
+                )
+                if diagnostic["timed_out_by"] == "profile":
+                    diagnostic["message"] = f"Experiment exceeded {profile.timeout_seconds} seconds including queue and resource wait"
+                diagnostic["budget_remaining_seconds"] = execution_config.get(
+                    "budget_remaining_seconds", max(0.0, float(provenance["deadline_monotonic"]) - monotonic()),
+                )
+                diagnostic["phase"] = execution_config.get("phase", "executing")
+            summary["diagnostic"] = diagnostic
         if baseline is not None:
             summary["comparison"] = compare_experiment(result.metrics, result.task_metrics, baseline)
         return JobResult(
@@ -353,6 +371,7 @@ class ExperimentRunner:
                 "timeout_seconds": profile.timeout_seconds,
                 "provenance": {**provenance, "execution": execution_config},
                 "elapsed_seconds": monotonic() - started_at,
+                "total_elapsed_seconds": monotonic() - float(provenance["submitted_monotonic"]),
                 "valid": None, "metrics": None, "diagnostic": None, "result_ref": None,
                 **{key: value for key, value in summary.items() if key not in {"task_metrics", "allocation_digest"}},
             },
@@ -402,7 +421,18 @@ class ExperimentRunner:
             reason = terminal_summary.get("cancellation_reason")
             if reason == "deadline":
                 status = "timed_out"
-                diagnostic = {"code": "solver_timeout", "message": "Scene task budget expired", "timed_out_by": "budget"}
+                profile_expired = float(details["experiment_deadline_monotonic"]) < float(details["deadline_monotonic"])
+                diagnostic = {
+                    "code": "solver_timeout",
+                    "message": f"Experiment exceeded {details['timeout_seconds']} seconds including queue and resource wait"
+                               if profile_expired else "Scene task budget expired",
+                    "timed_out_by": "profile" if profile_expired else "budget",
+                    "phase": (job.progress or {}).get("phase", "queued"),
+                    "profile_timeout_seconds": int(details["timeout_seconds"]),
+                    "budget_remaining_seconds": None if profile_expired else 0.0,
+                }
+                if diagnostic["phase"] == "queued":
+                    summary["solver_elapsed_seconds"] = 0.0
             else:
                 diagnostic = {"code": "cancelled", "message": "Experiment was cancelled", "cancelled_by": reason}
         elif job.status == "interrupted":
@@ -431,7 +461,9 @@ class ExperimentRunner:
                 "resource_limits", "python", "executable", "platform",
                 "deadline_monotonic", "active_experiment_limit",
                 "snapshot_entrypoint",
-            ) if key in details} | {"execution": (job.progress or {}).get("execution")},
+                "scene_shape", "experiment_deadline_monotonic", "submitted_monotonic",
+            ) if key in details} | {"execution": (job.progress or {}).get("execution")
+                                    if job.status in {"submitted", "running"} else terminal_summary.get("execution")},
         )
 
 
@@ -456,9 +488,11 @@ def _experiment_slot(job: JobContext, deadline: float, profile_timeout: int):
 def _run_process(
     executor: HostCommandExecutor, job: JobContext, command: tuple[str, ...], profile_timeout: int,
     request: bytes, deadline: float, code_root: Path, execution_config: dict, output_limit: int,
+    *, scene_deadline: float,
 ) -> str:
-    budget_remaining = deadline - monotonic()
-    timeout = min(profile_timeout, budget_remaining)
+    now = monotonic()
+    budget_remaining = scene_deadline - now
+    timeout = min(profile_timeout, deadline - now)
     if timeout <= 0:
         raise StrategyTimeout(profile_timeout, budget_remaining)
     execution_config.update(effective_timeout_seconds=timeout, budget_remaining_seconds=budget_remaining,

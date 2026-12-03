@@ -48,7 +48,7 @@ class JobControlTest(unittest.TestCase):
         self.assertEqual([item["status"] for item in listed], ["running", "submitted"])
         self.assertEqual(listed[1]["elapsed_seconds"], 0)
         self.assertEqual(self.call("cancel", queued.job_id)["job"]["status"], "cancelled")
-        self.assertFalse(self.call("get", running.job_id)["job"]["cancel_requested"])
+        self.assertFalse(self.jobs.get(running.job_id).cancel_requested)
         cancelling = self.call("cancel", running.job_id)["job"]
         self.assertEqual(cancelling["status"], "running")
         self.assertTrue(cancelling["cancel_requested"])

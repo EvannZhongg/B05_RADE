@@ -421,6 +421,7 @@ class JobManager:
 
     def wait_for_update(self, turn_id: str, timeout: float = 0.1) -> bool:
         with self._condition:
+            self._expire_queued_locked()
             if any(
                 update.turn_id == turn_id and update.terminal
                 for update in self._updates
@@ -431,6 +432,20 @@ class JobManager:
                 update.turn_id == turn_id and update.terminal
                 for update in self._updates
             )
+
+    def wait_for_job(self, job_id: str, timeout: float = 0.1) -> JobSnapshot:
+        """Wait for this job, without consuming notifications needed by the Agent loop."""
+        with self._condition:
+            self._expire_queued_locked()
+            if self._snapshot_locked(job_id).status in {"submitted", "running"}:
+                self._condition.wait(timeout)
+            return self._snapshot_locked(job_id)
+
+    def _expire_queued_locked(self) -> None:
+        now = monotonic()
+        for job in self._jobs.values():
+            if job.status == "submitted" and job.deadline is not None and now >= job.deadline:
+                self._cancel_locked(job, "deadline")
 
     def cancel_turn(self, turn_id: str) -> None:
         with self._condition:
@@ -445,6 +460,7 @@ class JobManager:
                 and job.status in {"submitted", "running"}
                 for job in self._jobs.values()
             ):
+                self._expire_queued_locked()
                 self._condition.wait(0.1)
 
     def close(self) -> None:

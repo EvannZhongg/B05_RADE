@@ -136,35 +136,7 @@ def initialize_config_directory(directory: Path) -> tuple[Path, ...]:
     skills_directory = directory / "skills"
     skills_directory.mkdir(exist_ok=True)
     (directory / "plugins").mkdir(exist_ok=True)
-    packaged_skills = defaults.joinpath("skills")
-    for child in sorted(packaged_skills.iterdir(), key=lambda item: item.name):
-        if not child.is_dir() or not child.joinpath("SKILL.md").is_file():
-            continue
-        target = skills_directory / child.name
-        if target.exists():
-            continue
-        _copy_resource_directory(child, target)
-        created.append(target)
-
     return tuple(created)
-
-
-# Packaged directories are copied straight from the tree that holds them, which
-# is the working tree for an editable install, so byte-code caches and Finder
-# metadata can sit beside the real files. Neither belongs in installed defaults.
-_SKIPPED_RESOURCE_NAMES = frozenset({"__pycache__", ".DS_Store"})
-
-
-def _copy_resource_directory(source, destination: Path) -> None:
-    destination.mkdir()
-    for child in source.iterdir():
-        if child.name in _SKIPPED_RESOURCE_NAMES:
-            continue
-        target = destination / child.name
-        if child.is_dir():
-            _copy_resource_directory(child, target)
-            continue
-        _copy_resource_file(child, target)
 
 
 def _copy_resource_file(source, destination: Path) -> None:

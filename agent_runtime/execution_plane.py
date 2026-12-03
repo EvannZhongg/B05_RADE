@@ -59,8 +59,6 @@ class ExecutionPlane:
         return self.catalog.select(
             (
                 *self.agent_config.tools.enabled,
-                "read_skill",
-                "update_plan",
                 *self.mcp.tool_names,
                 QuerySceneTool.name,
                 AlgorithmWriteTool.name,

@@ -226,7 +226,7 @@ class ExecutionPlaneManager:
                 session=session.session,
                 system_prompt=render_system_prompt(
                     prompts.system,
-                    skills,
+                    skills if agent_config.tools.is_enabled("read_skill") else None,
                     instructions=instructions,
                     mcp_instructions=mcp.instructions_for(
                         tool.name for tool in tools.definitions

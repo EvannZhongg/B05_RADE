@@ -12,7 +12,6 @@ from agent_runtime.plane_manager import ExecutionPlaneManager
 from agent_runtime.plugins import PluginManager
 from tests.agent_fixtures import MockProvider
 from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
-from tests.plugin_fixtures import validator
 
 
 def calls(*items):
@@ -39,7 +38,7 @@ class HookInteropTest(BridgeTestCase):
         bridge.open_session(open_session_message(self.root, agent_config={
             "max_same_tool_calls": 5, "output_reserve_tokens": 100,
             "workspace_instruction_files": [], "memory": {"enabled": False},
-            "main_agent": {"tools": {"subagent": True, "shell": True, "read_file": True, "write_file": True}},
+            "main_agent": {"tools": {"subagent": True, "read_skill": True, "shell": True, "read_file": True, "write_file": True}},
         }, provider_config={
             "main_agent": {"provider": "main"},
             "providers": {"main": {"model": "main", "max_context_tokens": 1000}},
@@ -51,10 +50,7 @@ class HookInteropTest(BridgeTestCase):
         destination.parent.mkdir(exist_ok=True)
         shutil.copyfile(self.plugin / "examples" / filename, destination)
 
-    def test_native_fixture_validates_and_routes_four_hooks(self):
-        errors, registered = validator.validate_plugin(self.plugin)
-        self.assertEqual(errors, [])
-        self.assertIn("repo-review-kit:check-completion", registered)
+    def test_native_fixture_routes_four_hooks(self):
         manager = PluginManager.discover(self.root / "plugins")
         self.assertEqual(len(manager.load_hooks()[0]), 4)
         bridge, _ = self.open()

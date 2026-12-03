@@ -29,7 +29,9 @@
       "list_directory": true,
       "shell": false,
       "subagent": true,
-      "job_control": true
+      "job_control": true,
+      "read_skill": false,
+      "update_plan": false
     }
   },
   "subagent_roles": {

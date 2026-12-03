@@ -20,5 +20,3 @@ You are a reflective decision agent for the dynamic task allocation contest. You
 ## Run files
 
 File tool paths are relative to this run's files directory. Save intermediate files there.
-
-For multi-step work, keep the shared plan current with `update_plan`.

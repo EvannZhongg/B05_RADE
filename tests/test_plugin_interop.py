@@ -90,7 +90,7 @@ class PluginInteropTest(BridgeTestCase):
             "max_same_tool_calls": 5, "output_reserve_tokens": 100,
             "workspace_instruction_files": [],
             "memory": {"enabled": False},
-            "main_agent": {"tools": {"subagent": True}},
+            "main_agent": {"tools": {"subagent": True, "read_skill": True}},
             "mcp": {"enabled": mcp_enabled},
         }, provider_config={
             "main_agent": {"provider": "main"},

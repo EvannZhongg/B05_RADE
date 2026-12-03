@@ -179,6 +179,8 @@ SQLite 文件 `knowledge.sqlite3` 位于配置目录，由多个 Session 共享�
 
 Skill 仅从配置目录下的 `skills/` 和 `plugins/` 加载，默认分别为 `.RADE/skills/` 和 `.RADE/plugins/`。先注册 standalone Skill，再注册启用的插件通过 `plugin.json` 声明的 Skill。插件 Skill 使用 `<plugin>:<skill>` 标识，同一标识保留最先注册的 Skill。
 
+`main_agent.tools.read_skill` 控制主 Agent 与子 Agent 的 Skill 读取权限，关闭时不向模型注入 Skill 目录。`main_agent.tools.update_plan` 控制主 Agent 的计划工具。两者默认均为 `false`，省略时也保持关闭。配置初始化仅创建空的 `skills/`、`plugins/` 目录。
+
 子 Agent（含插件角色）、上下文压缩和场景经验提取共用当前 Session 选中的主 Provider。上下文压缩复用原请求前缀。压缩和记忆调用直接写入所属 Session 的 JSONL Journal，记录实际模型、任务、状态、耗时和用量，不进入对话上下文；子 Agent 调用保存在子 Session 中。模型请求超时和额外重试次数来自 `agent_config.json` 的 `provider` 字段。
 
 每个 `provider_config.json` 的 `providers.<name>` 条目可以配置 `api: "responses"` 或 `api: "chat_completions"`，按协议选择原生 OpenAI SDK；与中转域名无关，也不在失败后切换协议。显式选择协议时，除 `deepseek/` 路由前缀会移除外，`model` 是原样发送的服务端模型 ID，例如 `gpt-6-astra` 或 `openai/gpt-5`（后者适用于要求该 ID 的网关）。

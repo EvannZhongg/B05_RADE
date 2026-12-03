@@ -133,7 +133,7 @@ class SubagentRuntime:
         tools = self._catalog.select(
             (
                 *role.tools,
-                "read_skill",
+                *(("read_skill",) if self._config.tools.is_enabled("read_skill") else ()),
             ),
             context,
             policy=self._tool_policy,
@@ -144,7 +144,7 @@ class SubagentRuntime:
             system_prompt=render_subagent_prompt(
                 self._subagent_prompt_template,
                 role,
-                parent.skills,
+                parent.skills if self._config.tools.is_enabled("read_skill") else None,
                 instructions=self._runtime_instructions,
                 mcp_instructions=(
                     context.mcp.instructions_for(tool.name for tool in tools.definitions)

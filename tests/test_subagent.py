@@ -420,6 +420,34 @@ class SubagentToolTest(unittest.TestCase):
 
 
 class SubagentRuntimeTest(unittest.TestCase):
+    def test_skill_tool_and_prompt_follow_the_shared_config_switch(self) -> None:
+        from agent_core.skills import Skill, SkillRegistry
+
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                provider = StaticProvider()
+                worker = role("worker", "Reads.", provider=provider)
+                child_runtime = SubagentRuntime(
+                    config=replace(SUBAGENT_CONFIG, tools=ToolConfig(
+                        enabled=("read_skill",) if enabled else (),
+                    )),
+                    catalog=builtin_catalog(),
+                    roles=SubagentRoleRegistry((worker,)),
+                    subagent_prompt_template=SUBAGENT_PROMPT,
+                    consolidator_prompt=CONSOLIDATOR_PROMPT,
+                    runtime_instructions=RuntimeInstructions((), "empty"),
+                )
+                parent = ToolExecutionContext(
+                    workspace=Workspace(root), session=Session(),
+                    run_directory=root / "run",
+                    skills=SkillRegistry((Skill("switch-test-skill", "Reads.", root),)),
+                )
+                child_runtime.run("worker", "inspect", parent)
+                request = provider.requests[0]
+                self.assertEqual("read_skill" in {tool.name for tool in request.tools}, enabled)
+                self.assertEqual("switch-test-skill" in request.system_prompt, enabled)
+
     def test_inherits_runtime_instructions_in_system_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

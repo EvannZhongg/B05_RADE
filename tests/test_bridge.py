@@ -1953,6 +1953,36 @@ class BridgeSessionOpenTest(BridgeTestCase):
         with self.assertRaisesRegex(ValueError, "not configured"):
             self.started_model(provider="unknown")
 
+    def test_skill_and_plan_access_follow_config_across_reassembly(self) -> None:
+        from tests.skill_fixtures import write_skill
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write_skill(root / "skills", "demo", name="switch-test-skill")
+        bridge, _ = self.make_bridge([], root)
+        for settings in ({}, {"read_skill": False, "update_plan": False},
+                         {"read_skill": True, "update_plan": True},
+                         {"read_skill": False, "update_plan": False}):
+            with self.subTest(settings=settings):
+                bridge.open_session(open_session_message(root, agent_config={
+                    "max_same_tool_calls": 5,
+                    "output_reserve_tokens": 100,
+                    "main_agent": {"tools": settings},
+                }, session_id=bridge.host.sessions.session.session_id
+                   if bridge.host.sessions.session else None))
+                plane = bridge.host.planes.ensure(bridge.host.sessions)
+                tools = plane.agent._tools
+                names = {item.name for item in tools.definitions}
+                for name in ("read_skill", "update_plan"):
+                    enabled = settings.get(name, False)
+                    self.assertEqual(name in names, enabled)
+                    if not enabled:
+                        result = tools.execute(ToolCall("disabled", name, {}))
+                        self.assertEqual(result.error.type, "tool_not_found")
+                self.assertEqual(
+                    "switch-test-skill" in plane.agent._context._system_prompt,
+                    settings.get("read_skill", False),
+                )
+
     def test_registers_discovered_skills_and_their_read_tool(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
@@ -1968,7 +1998,11 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
         bridge, _ = self.make_bridge([], root)
 
-        bridge.open_session(open_session_message(root))
+        bridge.open_session(open_session_message(root, agent_config={
+            "max_same_tool_calls": 5,
+            "output_reserve_tokens": 100,
+            "main_agent": {"tools": {"read_skill": True}},
+        }))
         plane = bridge.host.planes.ensure(bridge.host.sessions)
 
         names = [item.name for item in plane.agent._tools.definitions]
@@ -2052,7 +2086,11 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
         bridge, _ = self.make_bridge([], root)
 
-        bridge.open_session(open_session_message(root))
+        bridge.open_session(open_session_message(root, agent_config={
+            "max_same_tool_calls": 5,
+            "output_reserve_tokens": 100,
+            "main_agent": {"tools": {"read_skill": True}},
+        }))
         plane = bridge.host.planes.ensure(bridge.host.sessions)
 
         skills = plane.agent._execution_context.skills
@@ -2463,7 +2501,11 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
         bridge, stdout = self.make_bridge([], root)
 
-        bridge.open_session(open_session_message(root))
+        bridge.open_session(open_session_message(root, agent_config={
+            "max_same_tool_calls": 5,
+            "output_reserve_tokens": 100,
+            "main_agent": {"tools": {"read_skill": True}},
+        }))
         plane = bridge.host.planes.ensure(bridge.host.sessions)
 
         runtime_state = emitted(stdout)[-1]
@@ -2671,7 +2713,7 @@ class SubagentRoleStartTest(BridgeTestCase):
 
         self.assertEqual(
             [definition.name for definition in plane.agent._tools.definitions],
-            ["update_plan"],
+            [],
         )
 
     def test_runtime_tools_are_registered_only_for_the_main_agent(self) -> None:
@@ -2683,7 +2725,7 @@ class SubagentRoleStartTest(BridgeTestCase):
                 agent_config={
                     "max_same_tool_calls": 5,
                     "output_reserve_tokens": 100,
-                    "main_agent": {"tools": {"subagent": True, "job_control": True}},
+                    "main_agent": {"tools": {"subagent": True, "job_control": True, "update_plan": True}},
                     "subagent_roles": {
                         "researcher": {
                             "description": "Reads.",

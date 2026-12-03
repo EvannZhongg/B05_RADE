@@ -1908,7 +1908,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 "providers": {
                     "first": {
                         "model": "openai/first",
-                        "key": "${MISSING_RADE_TEST_KEY}",
+                        "api_key": "${MISSING_RADE_TEST_KEY}",
                     }
                 },
             },
@@ -2360,7 +2360,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
             "providers": {
                 "first": {
                     "model": "openai/first",
-                    "key": "${FIRST_KEY}",
+                    "api_key": "${FIRST_KEY}",
                     "max_context_tokens": 1000,
                 }
             },

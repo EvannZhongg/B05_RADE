@@ -261,8 +261,8 @@ class ExecutionPlaneManager:
         return OpenAIProvider(
             model=config.model,
             api=config.api,
-            base_url=config.url,
-            api_key=config.key,
+            base_url=config.base_url,
+            api_key=config.api_key,
             max_context_tokens=config.max_context_tokens,
             request_timeout_seconds=(
                 agent_config.provider.request_timeout_seconds

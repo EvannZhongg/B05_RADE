@@ -51,9 +51,9 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     open_session_message(root, provider_config={
         "main_agent": {"provider": "native"},
-        "providers": {"native": ({"model": "deepseek/deepseek-flash", "key": "test-key"}
+        "providers": {"native": ({"model": "deepseek/deepseek-flash", "api_key": "test-key"}
                                  if "--deepseek" in sys.argv else
-                                 {"model": "gpt-6-astra", "key": "test-key", "api": "responses"})},
+                                 {"model": "gpt-6-astra", "api_key": "test-key", "api": "responses"})},
     }, agent_config={"max_same_tool_calls": 5, "workspace_instruction_files": [],
                      "scratch_workspace_root": str(root / "scratch"),
                      "output_reserve_tokens": 100, "memory": {"enabled": False},

@@ -79,6 +79,8 @@ Both modes save a validated allocation to `output/<mode>/` using the input filen
 
 `RADE-server` manages HTTP and the shared Session Host and Bridge. A configuration-directory process lock prevents duplicate servers.
 
+For contest batch execution and Docker packaging, see [contest deployment and format review](docs/contest-deployment.md).
+
 ## Module documentation
 
 Third-party frontends can launch the installed `RADE-bridge` command and use the

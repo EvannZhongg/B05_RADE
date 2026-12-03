@@ -17,7 +17,7 @@ from tests.skill_fixtures import write_skill
 
 PROVIDERS = {
     "main_agent": {"provider": "first"},
-    "providers": {"first": {"model": "openai/first", "key": "${FIRST_KEY}"}},
+    "providers": {"first": {"model": "openai/first", "api_key": "${FIRST_KEY}"}},
 }
 
 AGENT = {
@@ -99,7 +99,8 @@ class SettingsStoreTest(unittest.TestCase):
         })
         document = json.loads((self.root / "provider_config.json").read_text())
         self.assertEqual(document["main_agent"]["provider"], "second")
-        self.assertEqual(document["providers"]["second"]["key"], "${RADE_SECOND_API_KEY}")
+        self.assertEqual(document["providers"]["second"]["api_key"], "${RADE_SECOND_API_KEY}")
+        self.assertEqual(document["providers"]["second"]["base_url"], "https://example.test/v1")
         self.assertIn("RADE_SECOND_API_KEY=new-secret", (self.root / ".env").read_text())
         self.assertEqual(snapshot["default_provider"], "second")
 

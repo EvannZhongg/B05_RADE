@@ -42,8 +42,8 @@ class ConfigTest(unittest.TestCase):
             content = json.dumps({
                 "main_agent": {"provider": "first"},
                 "providers": {
-                    "first": {"model": "openai/first", "key": "${FIRST_KEY}"},
-                    "second": {"model": "openai/second", "key": "${SECOND_KEY}"},
+                    "first": {"model": "openai/first", "api_key": "${FIRST_KEY}"},
+                    "second": {"model": "openai/second", "api_key": "${SECOND_KEY}"},
                 },
             })
             path.write_text(content, encoding="utf-8")
@@ -53,7 +53,7 @@ class ConfigTest(unittest.TestCase):
                 ))
                 selected = load_config(path, provider="second")
                 self.assertEqual(selected.model, "openai/second")
-                self.assertEqual(selected.key, "secret")
+                self.assertEqual(selected.api_key, "secret")
                 with self.assertRaisesRegex(ValueError, "FIRST_KEY"):
                     load_config(path)
                 with self.assertRaisesRegex(ValueError, "not configured"):
@@ -136,8 +136,8 @@ class ConfigTest(unittest.TestCase):
                 provider_config["providers"]["qwen"],
                 {
                     "model": "qwen3.8-27b",
-                    "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-                    "key": "${DASHSCOPE_API_KEY}",
+                    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "api_key": "${DASHSCOPE_API_KEY}",
                     "api": "chat_completions",
                     "max_context_tokens": 131072,
                 },
@@ -326,12 +326,12 @@ class ConfigTest(unittest.TestCase):
                         "providers": {
                             "openai": {
                                 "model": "openai/test-model",
-                                "key": "${OPENAI_KEY}",
+                                "api_key": "${OPENAI_KEY}",
                             },
                             "deepseek": {
                                 "model": "deepseek/test-model",
-                                "url": "https://example.com",
-                                "key": "${DEEPSEEK_API_KEY}",
+                                "base_url": "https://example.com",
+                                "api_key": "${DEEPSEEK_API_KEY}",
                             },
                         },
                     }
@@ -348,8 +348,8 @@ class ConfigTest(unittest.TestCase):
                     load_config(path),
                     ModelConfig(
                         model="deepseek/test-model",
-                        url="https://example.com",
-                        key="secret",
+                        base_url="https://example.com",
+                        api_key="secret",
                         max_context_tokens=None,
                     ),
                 )
@@ -379,8 +379,8 @@ class ConfigTest(unittest.TestCase):
                 load_config(path),
                 ModelConfig(
                     model="gpt-6-astra",
-                    url=None,
-                    key=None,
+                    base_url=None,
+                    api_key=None,
                     max_context_tokens=None,
                     reasoning_effort="minimal",
                     reasoning_parameters={
@@ -436,8 +436,8 @@ class ConfigTest(unittest.TestCase):
                         "providers": {
                             "test": {
                                 "model": " openai/test-model ",
-                                "url": " https://example.com/v1 ",
-                                "key": " secret ",
+                                "base_url": " https://example.com/v1 ",
+                                "api_key": " secret ",
                             }
                         },
                     }
@@ -449,8 +449,8 @@ class ConfigTest(unittest.TestCase):
                 load_config(path),
                 ModelConfig(
                     model="openai/test-model",
-                    url="https://example.com/v1",
-                    key="secret",
+                    base_url="https://example.com/v1",
+                    api_key="secret",
                     max_context_tokens=None,
                 ),
             )
@@ -465,8 +465,8 @@ class ConfigTest(unittest.TestCase):
                         "providers": {
                             "local": {
                                 "model": "openai/local-model",
-                                "url": "http://localhost:8000/v1",
-                                "key": "local-key",
+                                "base_url": "http://localhost:8000/v1",
+                                "api_key": "local-key",
                             }
                         },
                     }
@@ -478,8 +478,8 @@ class ConfigTest(unittest.TestCase):
                 load_config(path),
                 ModelConfig(
                     model="openai/local-model",
-                    url="http://localhost:8000/v1",
-                    key="local-key",
+                    base_url="http://localhost:8000/v1",
+                    api_key="local-key",
                     max_context_tokens=None,
                 ),
             )
@@ -506,8 +506,8 @@ class ConfigTest(unittest.TestCase):
                 load_config(path),
                 ModelConfig(
                     model="openai/test-model",
-                    url=None,
-                    key=None,
+                    base_url=None,
+                    api_key=None,
                     max_context_tokens=128000,
                 ),
             )
@@ -559,7 +559,7 @@ class ConfigTest(unittest.TestCase):
                         "providers": {
                             "test": {
                                 "model": "test/model",
-                                "key": "${TEST_KEY}",
+                                "api_key": "${TEST_KEY}",
                             }
                         },
                     }

@@ -87,7 +87,7 @@ class ProviderSelectionTest(unittest.TestCase):
                 with self.subTest(provider=name):
                     config = load_config(path, name)
                     provider = OpenAIProvider(
-                        config.model, base_url=config.url, max_context_tokens=config.max_context_tokens,
+                        config.model, base_url=config.base_url, max_context_tokens=config.max_context_tokens,
                         api=config.api,
                     )
                     self.assertEqual(provider._api, api)

@@ -152,6 +152,10 @@ SQLite 文件 `knowledge.sqlite3` 位于配置目录，由多个 Session 共享�
 | `provider_config.json` | Provider 定义与主 Agent 的默认 Provider |
 | `agent_config.json` | Tool、上下文、场景经验、子 Agent、MCP、Instructions、场景任务 |
 
+`provider_config.json` 的 Provider 使用 `model`、`base_url`、`api_key` 字段。
+`api_key` 可直接填写字符串，也可使用 `${环境变量名}` 引用配置目录 `.env` 或进程环境。
+模型接入配置与赛题容器的完整运行方式见 [赛题部署说明](../docs/contest-deployment.md)。
+
 `agent_config.json` 的 `scene_task` 配置场景任务。两种模式共用同一基线，每次任务开始时读取配置。
 
 ```json

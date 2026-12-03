@@ -28,8 +28,8 @@ PROMPT_FILENAMES = (
 @dataclass(frozen=True)
 class ModelConfig:
     model: str
-    url: str | None
-    key: str | None
+    base_url: str | None
+    api_key: str | None
     max_context_tokens: int | None = None
     reasoning_effort: str | None = None
     reasoning_parameters: dict[str, object] = field(default_factory=dict)
@@ -228,7 +228,7 @@ def load_model_options(path: Path) -> tuple[str, dict[str, str]]:
     """Return the default provider name and every provider's model name.
 
     Keys are deliberately not resolved: listing the choices must not
-    require a key for providers the user is not using.
+    require an API key for providers the user is not using.
     """
     default, providers = _read_config(path)
     return default, {
@@ -243,8 +243,8 @@ def load_config(path: Path, provider: str | None = None) -> ModelConfig:
     selected = _provider_entry(providers, provider)
     model = _model_name(selected, provider)
 
-    url = _optional_string(selected, "url", provider)
-    key = _optional_string(selected, "key", provider)
+    base_url = _optional_string(selected, "base_url", provider)
+    api_key = _optional_string(selected, "api_key", provider)
     max_context_tokens = _optional_positive_integer(
         selected,
         "max_context_tokens",
@@ -262,15 +262,15 @@ def load_config(path: Path, provider: str | None = None) -> ModelConfig:
     api = selected.get("api")
     if api is not None and (not isinstance(api, str) or api not in OPENAI_APIS):
         raise ValueError("provider api must be responses or chat_completions")
-    if key and key.startswith("${") and key.endswith("}"):
-        key_env = key[2:-1]
+    if api_key and api_key.startswith("${") and api_key.endswith("}"):
+        key_env = api_key[2:-1]
         if not key_env:
             raise ValueError(
-                f"provider '{provider}' field 'key' has an empty "
+                f"provider '{provider}' field 'api_key' has an empty "
                 "environment variable reference"
             )
-        key = os.environ.get(key_env)
-        if not key:
+        api_key = os.environ.get(key_env)
+        if not api_key:
             raise ValueError(
                 f"environment variable '{key_env}' is required "
                 f"for provider '{provider}'"
@@ -278,8 +278,8 @@ def load_config(path: Path, provider: str | None = None) -> ModelConfig:
 
     return ModelConfig(
         model=model,
-        url=url,
-        key=key,
+        base_url=base_url,
+        api_key=api_key,
         max_context_tokens=max_context_tokens,
         reasoning_effort=reasoning_effort,
         reasoning_parameters=reasoning_parameters,

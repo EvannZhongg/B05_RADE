@@ -273,8 +273,8 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
         provider = json.loads(provider_path.read_text(encoding="utf-8"))
         provider["main_agent"] = {"provider": "fixture"}
         provider["providers"] = {"fixture": {
-            "model": "gpt-4o", "url": f"http://127.0.0.1:{server.server_port}/v1",
-            "key": "fixture-key", "api": "responses", "max_context_tokens": 128000,
+            "model": "gpt-4o", "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+            "api_key": "fixture-key", "api": "responses", "max_context_tokens": 128000,
         }}
         provider_path.write_text(json.dumps(provider), encoding="utf-8")
         agent_path = config / "agent_config.json"
@@ -350,8 +350,8 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
         (config / "provider_config.json").write_text(json.dumps({
             "main_agent": {"provider": "fixture"},
             "providers": {"fixture": {
-                "model": "gpt-5", "api": "chat_completions", "key": "fixture-key",
-                "url": f"http://127.0.0.1:{http.server_port}/v1",
+                "model": "gpt-5", "api": "chat_completions", "api_key": "fixture-key",
+                "base_url": f"http://127.0.0.1:{http.server_port}/v1",
             }},
         }), encoding="utf-8")
         path = config / "agent_config.json"

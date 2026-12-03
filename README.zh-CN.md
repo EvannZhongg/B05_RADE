@@ -77,6 +77,8 @@ GUI 默认监听 <http://127.0.0.1:8736>。
 
 `RADE-server` 管理 HTTP 服务、活动 Session 和 Bridge。同一配置目录通过进程锁保证单实例。
 
+赛题批处理与 Docker 镜像构建见 [赛题部署与规范核对](docs/contest-deployment.md)。
+
 ## 模块文档
 
 第三方前端可通过已安装的 `RADE-bridge` 命令使用

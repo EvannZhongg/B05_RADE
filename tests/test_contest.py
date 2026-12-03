@@ -1,0 +1,115 @@
+"""Exercise the batch host with a real Bridge and a local model HTTP peer."""
+
+import json
+import os
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
+import pytest
+
+from agent_runtime.config import initialize_config_directory
+
+
+@pytest.fixture
+def contest(tmp_path):
+    requests = []
+
+    class ModelPeer(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            chunks = [
+                {"id": "chat", "object": "chat.completion.chunk", "created": 1,
+                 "model": "contest-test-model", "choices": [
+                     {"index": 0, "delta": {"content": "Baseline verified"}, "finish_reason": None}]},
+                {"id": "chat", "object": "chat.completion.chunk", "created": 1,
+                 "model": "contest-test-model", "choices": [
+                     {"index": 0, "delta": {}, "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 100, "completion_tokens": 2, "total_tokens": 102}},
+            ]
+            payload = ("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks)
+                       + "data: [DONE]\n\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ModelPeer)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    config_directory = tmp_path / ".RADE"
+    initialize_config_directory(config_directory)
+    (config_directory / "provider_config.json").write_text(json.dumps({
+        "main_agent": {"provider": "contest"},
+        "providers": {"contest": {"api_key": "${CONTEST_TEST_KEY}",
+                                  "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+                                  "model": "contest-test-model", "api": "chat_completions",
+                                  "max_context_tokens": 32768}},
+    }), encoding="utf-8")
+    path = config_directory / "agent_config.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config.update(memory={"enabled": False}, provider={"request_timeout_seconds": 5, "max_retries": 0})
+    config["scene_task"]["budget_seconds"] = 30
+    path.write_text(json.dumps(config), encoding="utf-8")
+    inputs = tmp_path / "input"
+    inputs.mkdir()
+
+    def run(*args):
+        return subprocess.run(
+            [sys.executable, "-m", "interfaces.contest", "--config-directory", str(config_directory), *args],
+            cwd=tmp_path, env={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "CONTEST_TEST_KEY": "test-key"},
+            capture_output=True, text=True, encoding="utf-8", timeout=90,
+        )
+
+    try:
+        yield tmp_path, inputs, requests, run
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_default_batch_exports_both_modes_and_preserves_names(contest):
+    root, inputs, requests, run = contest
+    for name in ("scene1_1.json", "scene2_5.json"):
+        (inputs / name).write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
+    (inputs / "scene1_0_50_20.json").write_text("{}", encoding="utf-8")
+    result = run()
+    assert result.returncode == 0, result.stderr
+    tasks = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [(task["filename"], task["mode"]) for task in tasks] == [
+        (name, mode) for name in ("scene1_1.json", "scene2_5.json") for mode in ("norethink", "rethink")]
+    assert len(requests) == 2
+    assert all(request["model"] == "contest-test-model" for request in requests)
+    assert len({task["task_id"] for task in tasks}) == 4
+    for task in tasks:
+        assert task["status"] == "completed"
+        assert task["expected_value"] == 17
+        path = root / "output" / task["mode"] / task["filename"]
+        assert json.loads(path.read_text(encoding="utf-8")) == {"allocation": [1, 0]}
+
+
+def test_batch_reports_failures_and_continues_with_remaining_scenes(contest):
+    root, inputs, requests, run = contest
+    (inputs / "scene1_1.json").write_text('{"P":[[0.8]],"v":[10,10]}', encoding="utf-8")
+    (inputs / "scene1_2.json").write_text('{"P":[[0.8]],"v":[10]}', encoding="utf-8")
+    result = run("--mode", "norethink")
+    assert result.returncode == 1, result.stderr
+    tasks = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [task["status"] for task in tasks] == ["failed", "completed"]
+    assert not (root / "output/norethink/scene1_1.json").exists()
+    assert (root / "output/norethink/scene1_2.json").exists()
+    assert requests == []
+
+
+def test_empty_input_is_an_error(contest):
+    _, _, requests, run = contest
+    result = run()
+    assert result.returncode == 1
+    assert "No scene<S>_<I>.json inputs" in result.stderr
+    assert requests == []

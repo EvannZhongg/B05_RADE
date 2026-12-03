@@ -92,8 +92,8 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         self.opening = open_session_message(self.root, provider_config={
             "main_agent": {"provider": "native"},
             "providers": {"native": {
-                "model": "gpt-5", "api": "chat_completions", "key": "test-key",
-                "url": f"http://127.0.0.1:{self.http.server_port}/v1",
+                "model": "gpt-5", "api": "chat_completions", "api_key": "test-key",
+                "base_url": f"http://127.0.0.1:{self.http.server_port}/v1",
             }},
         })
         path = self.root / "agent_config.json"

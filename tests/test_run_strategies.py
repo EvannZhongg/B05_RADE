@@ -167,9 +167,10 @@ def test_knowledge_query_reuses_authored_version_without_importing_on_read(run, 
     profile, = [item for item in profiles if item["strategy_id"] == "authored"]
     assert profile["available"] is True and profile["version"] == definition["version"]
     assert not other_files.resolve_path(definition["snapshot_ref"]).exists()
-    result = ExperimentRunTool().execute({key: profile[key] for key in ("strategy_id", "config_id", "version", "parameters", "seed")}, context)
+    result = ExperimentRunTool().execute({"experiments": [{**{
+        key: profile[key] for key in ("strategy_id", "config_id", "version", "parameters", "seed")}}]}, context)
     jobs.wait_for_turn(turn_id)
-    assert other.get(result["experiment_id"])["metrics"]["expected_value"] == 17
+    assert other.get(result["experiments"][0]["experiment_id"])["metrics"]["expected_value"] == 17
     assert other_files.resolve_path(definition["snapshot_ref"]).is_file()
 
 
@@ -179,7 +180,7 @@ def test_experiment_schema_rejects_flat_registration_and_accepts_reuse(run):
     runner, scene, session, _, _, files = run
     context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene, deadline=monotonic() + 30)
     validator = Draft202012Validator(ExperimentRunTool().definition(context).parameters)
-    assert validator.is_valid({"strategy_id": "marginal_greedy", "config_id": "default"})
+    assert validator.is_valid({"experiments": [{"strategy_id": "marginal_greedy", "config_id": "default"}]})
     assert not validator.is_valid({"strategy_id": "marginal_greedy", "config_id": "default", "description": "reuse", "profiles": {}})
     assert not validator.is_valid({"strategy_id": "authored", "config_id": "default", "registration": {"description": "incomplete"}})
 
@@ -192,15 +193,21 @@ def test_experiment_schema_rejects_flat_registration_and_accepts_reuse(run):
     {"profiles": {"default": {"parameters": {"task": 0}, "seed": 0, "timeout_seconds": 0}}},
     {"unexpected": "field"},
 ])
-def test_bad_registration_returns_a_tool_error_without_changing_registration(run, change):
+def test_bad_batch_registration_does_not_change_current_registration(run, change):
     runner, scene, session, _, jobs, files = run
     original = runner.strategies.register(registration())
     manifest = (files.path.parent / "strategies.json").read_bytes()
     context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene,
                                deadline=monotonic() + 30)
     tools = ToolSet((ExperimentRunTool(),), context)
-    result = tools.execute(ToolCall("run", "experiment_run", {**registration(**change), "config_id": "default"}))
-    assert result.error is not None
+    definition = registration(**change)
+    result = tools.execute(ToolCall("run", "experiment_run", {
+        "registrations": [definition],
+        "experiments": [{"strategy_id": definition["strategy_id"], "config_id": "default"}],
+    }))
+    if result.error is None:
+        assert result.output["registration_errors"]
+        assert result.output["experiments"][0]["status"] == "rejected"
     assert jobs.list() == ()
     assert (files.path.parent / "strategies.json").read_bytes() == manifest
     assert runner.strategies.discover()[-1] == original
@@ -257,26 +264,26 @@ def test_single_tool_submission_registers_runs_and_preserves_earlier_code(run):
     context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene,
                                deadline=monotonic() + 30)
     tools = ToolSet((ExperimentRunTool(),), context)
-    arguments = {"strategy_id": "authored", "config_id": "default",
-                 "registration": {key: value for key, value in registration().items() if key != "strategy_id"}}
+    arguments = {"experiments": [{"strategy_id": "authored", "config_id": "default"}],
+                 "registrations": [registration()]}
     first = tools.execute(ToolCall("first", "experiment_run", arguments))
     assert first.error is None
     jobs.wait_for_turn(turn_id)
-    first_id = first.output["experiment_id"]
+    first_id = first.output["experiments"][0]["experiment_id"]
     assert runner.get(first_id)["metrics"]["expected_value"] == 10
     files.resolve_path("solver.py").write_text(CODE.replace('parameters["task"]', '1'), encoding="utf-8")
     second = tools.execute(ToolCall("second", "experiment_run", {
-        **arguments, "baseline_experiment_id": first_id,
+        **arguments, "experiments": [{**arguments["experiments"][0], "baseline_experiment_id": first_id}],
     }))
     assert second.error is None
     jobs.wait_for_turn(turn_id)
-    second_id = second.output["experiment_id"]
-    assert first.output["registration"]["version"] != second.output["registration"]["version"]
+    second_id = second.output["experiments"][0]["experiment_id"]
+    assert first.output["registrations"]["authored"]["version"] != second.output["registrations"]["authored"]["version"]
     assert runner.get(first_id)["metrics"]["expected_value"] == 10
     assert runner.get(second_id)["metrics"]["expected_value"] == 17
     completed = {update.job_id: update.output for update in jobs.drain_updates(turn_id) if update.status == "completed"}
     assert completed[second_id]["comparison"]["expected_value_delta"] == 7
-    assert completed[second_id]["version"] == second.output["registration"]["version"]
+    assert completed[second_id]["version"] == second.output["registrations"]["authored"]["version"]
     assert jobs.get(second_id).details["baseline_experiment_id"] == first_id
 
 
@@ -306,14 +313,13 @@ def test_invalid_submission_profile_does_not_publish_registration(run, existing,
 
 
 @pytest.mark.parametrize("arguments", [
-    {}, {"strategy_id": "authored", "config_id": ""},
-    {"strategy_id": "authored", "config_id": "default", "seed": True},
-    {**registration(), "config_id": "default", "profiles": {}},
-    {"strategy_id": "authored", "config_id": "default", "source_path": "solver.py"},
-    {**registration(parameter_schema={"type": "unknown"}), "config_id": "default"},
-    {**registration(profiles={
-        "default": {"parameters": {"task": 5}, "seed": 42, "timeout_seconds": 10},
-    }), "config_id": "default"},
+    {}, {"experiments": []},
+    {"experiments": [{"config_id": "default"}]},
+    {"experiments": [{"strategy_id": "authored", "config_id": "default", "seed": True}]},
+    {"experiments": [{"strategy_id": "authored", "config_id": "default", "unexpected": True}]},
+    {"experiments": [{"strategy_id": "authored", "config_id": "default", "registration": {}}]},
+    {"registrations": [registration(profiles={})], "experiments": [
+        {"strategy_id": "authored", "config_id": "default"}]},
 ])
 def test_submission_schema_errors_are_concise_value_errors(run, arguments):
     runner, scene, session, _, jobs, files = run
@@ -415,8 +421,8 @@ class TestAuthoredSolverBridge(BridgeTestCase):
         steps = [
             ToolCall("write", "algorithm_write", {"path": "algorithms/solver.py", "content": CODE}),
             ToolCall("run", "experiment_run", {
-                "registration": {key: value for key, value in registration(source_path="algorithms/solver.py").items() if key != "strategy_id"},
-                "strategy_id": "authored", "config_id": "default", "parameters": {"task": 1}, "seed": 42,
+                "registrations": [registration(source_path="algorithms/solver.py")],
+                "experiments": [{"strategy_id": "authored", "config_id": "default", "parameters": {"task": 1}, "seed": 42}],
             }),
         ]
 
@@ -431,9 +437,9 @@ class TestAuthoredSolverBridge(BridgeTestCase):
                 for item in bridge.host.sessions.session.items if item.role == "tool"
             }
             assert all(result["ok"] for result in results.values()), results
-            assert len(results["run"]["output"]["registration"]["version"]) == 64
+            assert len(results["run"]["output"]["registrations"]["authored"]["version"]) == 64
             feedback = background_results(bridge.host.sessions.session)
-            experiment_id = results["run"]["output"]["experiment_id"]
+            experiment_id = results["run"]["output"]["experiments"][0]["experiment_id"]
             if experiment_id not in feedback:
                 return LLMResponse(content="Waiting for evaluation")
             assert feedback[experiment_id]["metrics"]["expected_value"] == 17

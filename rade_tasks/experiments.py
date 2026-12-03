@@ -1,7 +1,7 @@
 """Experiment records and comparisons over independently evaluated allocations."""
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,7 @@ class ExperimentRecord:
     diagnostic: dict[str, object] | None
     result_ref: str | None
     allocation_digest: str | None
+    provenance: dict[str, object] = field(default_factory=dict)
 
 
 def query_experiment(

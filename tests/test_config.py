@@ -131,13 +131,16 @@ class ConfigTest(unittest.TestCase):
                 "contest",
             )
             self.assertEqual(set(provider_config), {"main_agent", "providers"})
-            self.assertIn("openai", provider_config["providers"])
             self.assertEqual(
-                provider_config["providers"]["qwen"],
+                set(provider_config["providers"]),
+                {"contest"},
+            )
+            self.assertEqual(
+                provider_config["providers"]["contest"],
                 {
-                    "model": "qwen3.8-27b",
-                    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-                    "api_key": "${DASHSCOPE_API_KEY}",
+                    "model": "${LLM_MODEL}",
+                    "base_url": "${LLM_BASE_URL}",
+                    "api_key": "${LLM_API_KEY}",
                     "api": "chat_completions",
                     "max_context_tokens": 131072,
                 },

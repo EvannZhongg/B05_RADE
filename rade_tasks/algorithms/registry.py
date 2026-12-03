@@ -62,7 +62,8 @@ class StrategyRegistry:
             raise ValueError(f"Unknown strategy_id: {strategy_id}")
         profile = strategy.profiles.get(config_id)
         if profile is None:
-            raise ValueError(f"Unknown config_id for strategy {strategy_id}: {config_id}")
+            raise ValueError(f"Unknown config_id for strategy {strategy_id}: {config_id}. "
+                             f"Available configurations: {', '.join(strategy.profiles)}")
         if parameters is not None and not isinstance(parameters, dict):
             raise ValueError("parameters must be an object")
         effective = deepcopy(profile.parameters)

@@ -36,7 +36,7 @@ def strategy(tmp_path, monkeypatch):
         "    assert seed == 42\n"
         "    mode = parameters['mode']\n"
         "    if mode in ('timeout', 'cancel'):\n"
-        "        Path(__file__).with_suffix('.started').touch()\n"
+        f"        Path({str(tmp_path / 'test_experiment_solver.started')!r}).touch()\n"
         "        sleep(60)\n"
         "    if mode == 'error':\n"
         "        raise RuntimeError('solver error')\n"
@@ -411,20 +411,21 @@ class TestExperimentBridge(BridgeTestCase):
             if "baseline" not in results:
                 source.unlink()
                 return LLMResponse(content=None, tool_calls=(ToolCall(
-                    "baseline", "experiment_run", {"strategy_id": "fixture", "config_id": "baseline"},
+                    "baseline", "experiment_run", {"experiments": [
+                        {"strategy_id": "fixture", "config_id": "baseline"}]},
                 ),))
-            baseline_id = results["baseline"]["experiment_id"]
+            baseline_id = results["baseline"]["experiments"][0]["experiment_id"]
             feedback = background_results(session)
             if baseline_id not in feedback:
                 return LLMResponse(content="Waiting for baseline")
             if "candidate" not in results:
                 assert feedback[baseline_id]["metrics"]["expected_value"] == 10
                 return LLMResponse(content=None, tool_calls=(ToolCall(
-                    "candidate", "experiment_run", {
+                    "candidate", "experiment_run", {"experiments": [{
                         "strategy_id": "fixture", "config_id": "baseline",
                         "parameters": {"mode": "candidate"}, "seed": 42,
                         "baseline_experiment_id": baseline_id,
-                    },
+                    }]},
                 ),))
             if "reflection" in results:
                 return LLMResponse(content="Evaluated")
@@ -432,11 +433,11 @@ class TestExperimentBridge(BridgeTestCase):
                 return LLMResponse(content=None, tool_calls=(ToolCall("reflection", "reflection_propose", {
                     "hypothesis": "Different assignments could improve expected value.",
                     "conclusion": "The candidate profile improved expected value by 7.",
-                    "reference_experiment_id": results["baseline"]["experiment_id"],
-                    "experiment_id": results["candidate"]["experiment_id"],
+                    "reference_experiment_id": results["baseline"]["experiments"][0]["experiment_id"],
+                    "experiment_id": results["candidate"]["experiments"][0]["experiment_id"],
                     "expected_value_effect": "improved",
                 }),))
-            candidate_id = results["candidate"]["experiment_id"]
+            candidate_id = results["candidate"]["experiments"][0]["experiment_id"]
             if candidate_id in feedback:
                 return LLMResponse(content=None, tool_calls=(ToolCall(
                     "read-allocation", "read_file", {"path": feedback[candidate_id]["result_ref"]},
@@ -458,10 +459,11 @@ class TestExperimentBridge(BridgeTestCase):
             item.tool_call_id: json.loads(item.content)["output"]
             for item in session.items if item.role == "tool"
         }
-        assert results["candidate"] == {
-            "experiment_id": results["candidate"]["experiment_id"], "status": "submitted", "elapsed_seconds": 0.0,
+        assert results["candidate"]["experiments"][0] == {
+            "request_id": results["candidate"]["experiments"][0]["request_id"],
+            "experiment_id": results["candidate"]["experiments"][0]["experiment_id"], "status": "submitted", "elapsed_seconds": 0.0,
         }
-        comparison = background_results(session)[results["candidate"]["experiment_id"]]
+        comparison = background_results(session)[results["candidate"]["experiments"][0]["experiment_id"]]
         assert comparison["valid"] is True
         assert comparison["seed"] == 42
         assert comparison["version"] == "1.2.3"
@@ -495,7 +497,7 @@ class TestExperimentBridge(BridgeTestCase):
         assert result["status"] == "completed"
         assert result["baseline_expected_value"] == 10.0
         assert result["expected_value"] == 17.0
-        assert result["experiment_id"] == results["candidate"]["experiment_id"]
+        assert result["experiment_id"] == results["candidate"]["experiments"][0]["experiment_id"]
         reflection = results["reflection"]
         assert reflection["status"] == "verified"
         assert reflection["source"] == {
@@ -517,10 +519,10 @@ class TestExperimentBridge(BridgeTestCase):
         jobs = JobManager(restored)
         self.addCleanup(jobs.close)
         runner = ExperimentRunner((), jobs, plane.files)
-        restored_result = runner.get(results["candidate"]["experiment_id"], results["baseline"]["experiment_id"])
+        restored_result = runner.get(results["candidate"]["experiments"][0]["experiment_id"], results["baseline"]["experiments"][0]["experiment_id"])
         assert restored_result["metrics"] == comparison["metrics"]
         assert len(restored_result["comparison"]["task_deltas"]) == 2
-        assert len(jobs.get(results["candidate"]["experiment_id"]).result_summary["task_metrics"]) == 2
+        assert len(jobs.get(results["candidate"]["experiments"][0]["experiment_id"]).result_summary["task_metrics"]) == 2
 
         second_source = inputs / "scene1_1_2_2.json"
         second_source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,9]}', encoding="utf-8")
@@ -558,10 +560,10 @@ class TestExperimentBridge(BridgeTestCase):
             assert results["explain"]["recent_evidence"] == [expected]
             if "reuse" not in results:
                 profile = knowledge["alternative"]
-                return LLMResponse(content=None, tool_calls=(ToolCall("reuse", "experiment_run", {
+                return LLMResponse(content=None, tool_calls=(ToolCall("reuse", "experiment_run", {"experiments": [{
                     "strategy_id": profile["strategy_id"], "config_id": profile["config_id"],
                     "parameters": profile["parameters"], "seed": profile["seed"], "version": profile["version"],
-                }),))
+                }]}),))
             return LLMResponse(content="Found prior evidence")
 
         with patch("agent_runtime.plane_manager.BUILTIN_STRATEGIES", (*BUILTIN_STRATEGIES, self.strategy)):

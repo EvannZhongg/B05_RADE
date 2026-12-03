@@ -5,6 +5,7 @@ from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 import re
+from collections.abc import Callable
 
 from jsonschema import Draft202012Validator, ValidationError
 
@@ -76,6 +77,8 @@ class RunStrategies:
     def register(
         self, arguments: dict, *, config_id: str | None = None,
         parameters: dict[str, object] | None = None, seed: int | None = None,
+        source_code: bytes | None = None,
+        audit: Callable[[str, dict], None] | None = None,
     ) -> dict:
         try:
             Draft202012Validator(REGISTRATION_SCHEMA).validate(arguments)
@@ -87,7 +90,7 @@ class RunStrategies:
         source = self._files.resolve_path(arguments["source_path"])
         if source.suffix != ".py":
             raise ValueError("source_path must refer to a Python .py file within this run's files directory")
-        code = source.read_bytes()
+        code = source.read_bytes() if source_code is None else source_code
         # Syntax validation must not execute Agent-authored code in the host process.
         compile(code, str(source), "exec")
         entry = {**deepcopy(arguments), "source_digest": sha256(code).hexdigest(), "function": arguments.get("function", "solve")}
@@ -98,11 +101,20 @@ class RunStrategies:
         registry = self._build_registry(entries)
         if config_id is not None:
             registry.resolve(strategy_id, config_id, parameters=parameters, seed=seed)
-        atomic_write_bytes(self._files.resolve_path(snapshot_ref), code)
-        atomic_write_bytes(self._directory / version / "solver.py", code)
-        atomic_write_bytes(self._directory / version / "definition.json", json.dumps(entry, allow_nan=False).encode("utf-8"))
-        atomic_write_bytes(self._manifest, json.dumps(entries, allow_nan=False).encode("utf-8"))
-        self._entries, self.registry = entries, registry
+        writes = [
+            (self._files.resolve_path(snapshot_ref), code),
+            (self._directory / version / "solver.py", code),
+            (self._directory / version / "definition.json", json.dumps(entry, allow_nan=False).encode("utf-8")),
+            (self._manifest, json.dumps(entries, allow_nan=False).encode("utf-8")),
+        ]
+        for path, data in writes:
+            if audit is not None:
+                audit("write_started", {"path": str(path), "digest": sha256(data).hexdigest()})
+            atomic_write_bytes(path, data)
+            if path == self._manifest:
+                self._entries, self.registry = entries, registry
+            if audit is not None:
+                audit("write_completed", {"path": str(path), "digest": sha256(data).hexdigest()})
         return next(item for item in self.discover() if item["strategy_id"] == strategy_id)
 
     def resolve(self, strategy_id: str, config_id: str, *, version: str | None = None,

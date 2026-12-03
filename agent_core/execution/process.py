@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from ..turn_control import AgentCancelled
+from .resource_limits import ProcessLimits, ProcessScope
 
 
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 60
@@ -101,6 +102,8 @@ def _execute_process(
     cancellation: CancellationSignal | None,
     environment: dict[str, str] | None = None,
     stdin: bytes | None = None,
+    limits: ProcessLimits | None = None,
+    resource_scope: ProcessScope | None = None,
 ) -> CommandExecutionResult:
     if cancellation is not None and cancellation.cancelled:
         raise CommandCancelled
@@ -112,6 +115,18 @@ def _execute_process(
         raise ValueError(
             f"command timeout must be positive and at most {MAX_COMMAND_TIMEOUT_SECONDS} seconds"
         )
+
+    if limits is not None:
+        scope = ProcessScope(limits)
+        try:
+            return _execute_process(
+                scope.argv(argv), command=command, working_directory=working_directory,
+                timeout_seconds=timeout_seconds, cancellation=cancellation,
+                environment=environment, stdin=stdin,
+                resource_scope=scope,
+            )
+        finally:
+            scope.close()
 
     deadline = time.monotonic() + timeout_seconds
     _reap_stale_spools()
@@ -176,6 +191,10 @@ def _execute_process(
                 process.wait(timeout=min(0.1, remaining))
             except subprocess.TimeoutExpired:
                 pass
+        # Descendants must stop before reading spools: a surviving writer could
+        # otherwise keep a stream growing after the command itself has exited.
+        if resource_scope is not None:
+            resource_scope.close()
     except BaseException:
         if process is not None:
             _kill_process_tree(process)

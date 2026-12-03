@@ -9,6 +9,7 @@ from .process import (
     CommandExecutionResult,
     ShellLauncher,
 )
+from .resource_limits import ProcessLimits
 
 
 class CommandExecutor(Protocol):
@@ -30,8 +31,10 @@ class HostCommandExecutor:
         self,
         working_directory: Path,
         shell_launcher: ShellLauncher | None = None,
+        *, limits: ProcessLimits | None = None,
     ) -> None:
         self._working_directory = working_directory
+        self._limits = limits
         self._shell_launcher = (
             shell_launcher or command_process.platform_shell_launcher
         )
@@ -62,4 +65,5 @@ class HostCommandExecutor:
             cancellation=cancellation,
             environment=environment,
             stdin=stdin,
+            limits=self._limits,
         )

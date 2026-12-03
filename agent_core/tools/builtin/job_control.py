@@ -14,7 +14,8 @@ class JobControlTool(Tool):
         return ToolDefinition(
             name=self.name,
             description=(
-                "Manage background shell and subagent jobs in this session. "
+                "Manage background jobs in this session. Supply job_id for one job, "
+                "or group_id with cancel to cancel every job in an experiment batch. "
                 "Active job IDs and statuses are provided automatically in the "
                 "[Active Jobs] context. get returns one execution "
                 "snapshot, including terminal jobs; cancel requests cancellation "
@@ -35,8 +36,14 @@ class JobControlTool(Tool):
                         "type": "string",
                         "description": "The job to inspect or cancel.",
                     },
+                    "group_id": {"type": "string", "minLength": 1},
                 },
-                "required": ["action", "job_id"],
+                "required": ["action"],
+                "oneOf": [
+                    {"required": ["job_id"], "not": {"required": ["group_id"]}},
+                    {"required": ["group_id"], "not": {"required": ["job_id"]},
+                     "properties": {"action": {"const": "cancel"}}},
+                ],
                 "additionalProperties": False,
             },
         )
@@ -47,11 +54,16 @@ class JobControlTool(Tool):
         jobs = context.jobs
         if jobs is None:
             raise RuntimeError("job manager is unavailable")
-        if not set(arguments) <= {"action", "job_id"}:
-            raise ValueError("job_control accepts only 'action' and 'job_id'")
+        if not set(arguments) <= {"action", "job_id", "group_id"}:
+            raise ValueError("job_control accepts only action, job_id or group_id")
         action = arguments.get("action")
         if action not in ("get", "cancel"):
             raise ValueError("job_control action must be get or cancel")
+        if "group_id" in arguments:
+            group_id = arguments["group_id"]
+            if action != "cancel" or "job_id" in arguments or not isinstance(group_id, str) or not group_id.strip():
+                raise ValueError("group cancellation requires only action=cancel and a non-empty group_id")
+            return {"group_id": group_id, "jobs": [job.to_dict() for job in jobs.cancel_group(group_id)]}
         job_id = arguments.get("job_id")
         if not isinstance(job_id, str) or not job_id.strip():
             raise ValueError("job_control get/cancel requires a non-empty 'job_id'")

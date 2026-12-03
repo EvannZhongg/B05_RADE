@@ -26,6 +26,8 @@ agent_runtime.RuntimeHost
 
 默认基线为 `multi_round_hungarian/default`；它是分轮求解的启发式算法，不代表整个分配问题的全局最优解。Agent 可调用已有实验与算法注册工具，复用相同执行与校验机制。
 
+实验入口已统一为[批量请求与独立 Job](experiment-batches.md)。所有模式的求解器都需要实际进程资源限制：Windows 使用 Job Object，Linux 使用已委派 cpu、memory、pids 控制器的可写 cgroup v2，并需要 `cgroup.kill`。普通 Docker 的默认只读 cgroup 挂载不满足该要求；以下容器启动参数只描述输入输出、配置和容器总资源，正式部署还须由宿主提供上述 cgroup 委派。缺少能力时实验会明确失败。
+
 ## 输入输出与配置核对
 
 | 官方要求 | 实现 |

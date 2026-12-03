@@ -341,7 +341,8 @@ class JobControlTest(unittest.TestCase):
         catalog = builtin_catalog()
         schema = self.tool.definition(self.context).parameters
         self.assertEqual(schema["properties"]["action"]["enum"], ["get", "cancel"])
-        self.assertEqual(schema["required"], ["action", "job_id"])
+        self.assertEqual(schema["required"], ["action"])
+        self.assertIn("group_id", schema["properties"])
         self.assertEqual(len(catalog.select(("job_control",), self.context).definitions), 1)
         child = replace(self.context, jobs=None)
         self.assertEqual(catalog.select(("job_control",), child).definitions, ())

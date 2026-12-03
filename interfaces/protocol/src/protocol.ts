@@ -135,6 +135,11 @@ export type SceneTask = {
   /** Time until allocation delivery, before archival and experience extraction. */
   solving_elapsed_seconds?: number;
   experience?: SceneExperience;
+  reflection?: {
+    status: 'skipped' | 'running' | 'completed' | 'stopped' | 'failed';
+    error: RuntimeFailure | null;
+    stop_reason: string | null;
+  };
 } & (
   | { status: 'running' }
   | { status: 'cancelled'; elapsed_seconds: number }

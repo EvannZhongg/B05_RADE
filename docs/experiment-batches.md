@@ -45,6 +45,8 @@ experiment_run({registrations?, experiments})
 
 每批最多 32 个实验，每项只要求 `strategy_id`。`request_id`、`batch_id` 和 `experiment_id` 由 Runtime 生成并返回，Agent 不分配这些执行标识；输入不接受 request_id。同一批可以重复提交同一个策略、甚至完全相同的请求，每项都会得到独立标识。响应顺序与输入顺序一致。
 
+场景反思另外受 Runtime 搜索策略约束：先自动运行 `hungarian_local_search/fast`，再允许最多两批候选，每批不超过当前空闲的两个槽位；已有实验未结束时不接受追加批次。最后一批对当前最佳结果的增益不超过 `0.0001 × Ptotal` 时停止追加实验。拒绝准入返回 `status=not_submitted`、原因和最新 `search` 状态，不注册源码或创建 Job。批次内部按 profile 超时从短到长派发，反馈仍按原请求顺序返回。profile 超时继续包含排队时间，并受场景搜索截止时间约束。
+
 省略 `config_id` 时执行策略名为 `default` 的配置，例如 `{"experiments": [{"strategy_id": "marginal_greedy"}]}`。不存在 `default` 配置时该项拒绝，并列出可选配置；例如 `hungarian_local_search` 必须选择 `fast` 或 `thorough`。不会任取第一项配置。
 
 新代码放入顶层 `registrations` 数组，元素沿用完整注册定义：`strategy_id`、`source_path`、`description`、`parameter_schema`、`profiles` 和可选 `function`。每个策略在同一批只能注册一次，注册后可供多个配置、参数或 seed 组合引用。显式 `version` 始终绑定该版本；未指定版本时，绑定本批注册成功后的当前版本。

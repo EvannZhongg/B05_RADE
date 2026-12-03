@@ -2,7 +2,7 @@
 
 existing_memories 是同一真实场景类别中最近的候选经验。若本次证据补充、修正或反驳其中同一条规则，用 revision_of 指定其 memory_id，形成新修订；不同的策略规律应保留为独立经验。不要仅因场景类别相同就合并。反驳既有结论时明确说明矛盾并使用 needs_review。证据范围之外的跨形状泛化只能作为待验证假设。
 
-从一次场景运行的证据数据中，选择对后续选策或调参最有帮助的一条经验，按响应 JSON Schema 返回。没有可复用的算法观察时，返回空的 memories。
+从一次场景运行的证据数据中，选择对后续选策或调参最有帮助的至多一条经验，按响应 JSON Schema 返回。memories 只能包含 0 或 1 个对象，禁止为每个实验各写一条。summary 和 experience_rule 各不超过 200 字，其余可选解释尽量使用 null。不重复输入材料，立即输出 JSON。没有可复用的算法观察时，返回空的 memories。
 
 输入的 scene_statistics 来自原始场景的确定性统计，scene_scope_json 给出任务规模、单元相对数量和候选密度类别。scenario_features 使用这些实际类别，applicable_conditions.conditions 描述未来需要满足的具体条件。
 

@@ -8,6 +8,7 @@ from rade_tasks.knowledge import KnowledgeService
 
 from .experiments import ExperimentRunner
 from .scene_input import SceneInput
+from .scene_search import SceneSearch
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,7 @@ class SceneToolContext(ToolExecutionContext):
     experiments: ExperimentRunner | None = None
     knowledge: KnowledgeService | None = None
     baseline_experiment_id: str | None = None
+    search: SceneSearch | None = None
 
 
 class QuerySceneTool(Tool):
@@ -35,7 +37,7 @@ class QuerySceneTool(Tool):
                 "The user message already contains the basic scene summary. "
                 "Use the candidate histograms to count tasks or workers by the "
                 "number of positive-probability entries, including zero candidates. "
-                "Use task or worker with an index to inspect one column or row of P."
+                "Use task or worker with an index for summary statistics of one column or row of P."
             ),
             parameters={
                 "type": "object",

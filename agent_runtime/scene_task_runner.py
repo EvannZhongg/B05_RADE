@@ -1,6 +1,7 @@
 """Run one reflective scene task through the shared execution plane."""
 
 import json
+from copy import deepcopy
 from collections import deque
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -10,12 +11,13 @@ from time import monotonic
 from typing import Callable
 from uuid import uuid4
 
-from agent_core import AgentCancelled, JobManager, Session, TokenUsage, TurnControl, Workspace, runtime_error_info
+from agent_core import AgentCancelled, JobManager, Session, TokenUsage, ToolResultEvent, TurnControl, Workspace, runtime_error_info
 from agent_core.atomic import atomic_write_bytes
+from agent_core.hooks import HookRejectedError
 from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
 from rade_tasks.knowledge import KnowledgeService
 from rade_tasks.memory.migrations import initialize_database
-from rade_tasks.memory.summaries import summarize_budget_limited_run
+from rade_tasks.memory.summaries import summarize_measured_run
 from rade_tasks.results import select_result
 
 from .callbacks import RuntimeCallbacks
@@ -24,6 +26,7 @@ from .execution_plane import ExecutionPlane
 from .experiments import ExperimentRunner
 from .memory_collector import collect_scene_run
 from .scene_input import DEFAULT_SCENE_MODE, prepare_scene_input, validate_scene_mode
+from .scene_search import SceneSearch
 
 
 def latest_scene_task(session: Session, *, recover: bool = False) -> dict[str, object] | None:
@@ -106,6 +109,8 @@ class SceneTaskRunner:
         started_at = monotonic()
         deadline: float | None = None
         budget_exhausted = False
+        reflection_deadline: float | None = None
+        policy_stop: str | None = None
 
         def deadline_reached() -> bool:
             nonlocal budget_exhausted
@@ -115,7 +120,10 @@ class SceneTaskRunner:
 
         control = TurnControl()
         execution_control = TurnControl(lambda: control.cancelled or deadline_reached())
-        reflection_control = TurnControl(lambda: execution_control.cancelled) if mode == "rethink" else None
+        reflection_control = TurnControl(
+            lambda: execution_control.cancelled or policy_stop is not None
+            or (reflection_deadline is not None and monotonic() >= reflection_deadline),
+        ) if mode == "rethink" else None
         task_id = uuid4().hex
         with self._lock:
             if self.turn_id is not None:
@@ -148,9 +156,11 @@ class SceneTaskRunner:
         baseline_id = None
         warnings: list[str] = []
         timeout_error = None
+        reflection_started = False
+        task["reflection"] = {"status": "skipped", "error": None, "stop_reason": None}
         try:
             try:
-                session.record_application_event("scene_task", task.copy())
+                session.record_application_event("scene_task", deepcopy(task))
                 execution_control.raise_if_cancelled()
                 config = load_scene_task_config(self._config_path)
                 deadline = started_at + config.budget_seconds
@@ -201,14 +211,37 @@ class SceneTaskRunner:
                 if plane is not None:
                     assert plane.tool_context is not None and plane.agent is not None
                     assert reflection_control is not None
+                    # Establish a cheap improved allocation before exposing the scene to the model.
+                    reserve = min(5.0, config.budget_seconds * 0.1)
+                    reflection_deadline = min(deadline - reserve, monotonic() + 120.0)
+                    if baseline["strategy_id"] == "hungarian_local_search" and baseline["config_id"] == "fast":
+                        fast = baseline_id
+                    else:
+                        fast = experiments.submit(
+                            "hungarian_local_search", "fast", scene, task_id, deadline=reflection_deadline,
+                            baseline_experiment_id=baseline_id,
+                        )["experiment_id"]
+                    while jobs.get(fast).status in {"submitted", "running"}:
+                        execution_control.raise_if_cancelled()
+                        jobs.wait_for_update(task_id)
+                    jobs.drain_updates(task_id)
+                    search = SceneSearch(experiments, session, task_id, reflection_deadline, sum(scene.state.snapshot.v))
                     prompt.update(
                         baseline=baseline,
+                        initial_fast=experiments.get(fast),
+                        search=search.progress(),
                         strategies=experiments.strategies.discover(),
                         objective=(
                             "Use knowledge_query to search verified comparisons and candidate experience. "
                             "Candidate memories require current-scene experiments; never treat their confidence as a score. "
-                            "Reflect on the baseline and "
-                            "use experiment_run to test improvements. Job completion automatically supplies evaluated "
+                            "The runtime has already tested hungarian_local_search/fast. Start from its feedback; "
+                            "do not repeat it or read the full matrix before forming a specific hypothesis. "
+                            "Use at most two additional experiment batches, each limited to available slots. "
+                            "Prefer one justified thorough or seeded candidate over duplicate matching algorithms. "
+                            "Stop additional experiments when marginal gain is below the supplied minimum; "
+                            "record one evidence-supported reflection and finish with brief prose. "
+                            "The latest Scene Search context refreshes before every model call; tools recheck budget at submission. "
+                            "Job completion automatically supplies evaluated "
                             "metrics, diagnostics and a bounded comparison to the baseline. Inspect this feedback and adjust schema-valid "
                             "parameters or seed when testing a hypothesis. Submit supported findings with "
                             "reflection_propose. The runtime "
@@ -218,23 +251,52 @@ class SceneTaskRunner:
                     )
                     tools = plane.select_main_tools(replace(
                         plane.tool_context, scene=scene, deadline=deadline, knowledge=self._knowledge,
-                        baseline_experiment_id=baseline_id,
+                        baseline_experiment_id=baseline_id, search=search,
                     ))
+                    reflection_started = True
+                    task["reflection"]["status"] = "running"
+
+                    def on_reflection_event(event):
+                        nonlocal policy_stop
+                        self.callbacks.on_event(event, task_id)
+                        if (isinstance(event, ToolResultEvent) and event.tool_result.name == "reflection_propose"
+                                and event.tool_result.error is None and event.tool_result.output.get("status") == "verified"):
+                            progress = search.progress()
+                            if progress["stop_reason"] and not progress["pending_experiments"]:
+                                policy_stop = progress["stop_reason"]
+
                     reflection = plane.agent.run(
                         json.dumps(prompt, ensure_ascii=False, indent=2),
                         turn_id=task_id,
                         turn_control=reflection_control,
-                        on_event=lambda event: self.callbacks.on_event(event, task_id),
+                        on_event=on_reflection_event,
                         tools=tools,
+                        runtime_context=lambda: "[Scene Search]\n" + json.dumps(search.progress()),
                     )
                     usage = reflection.usage
+                    task["reflection"].update(status="completed", stop_reason=search.progress()["stop_reason"])
                     execution_control.raise_if_cancelled()
             except (KeyboardInterrupt, AgentCancelled):
-                if control.cancelled or not budget_exhausted:
+                if control.cancelled or (not budget_exhausted and policy_stop is None and not (
+                    reflection_deadline is not None and monotonic() >= reflection_deadline
+                )):
                     raise
+                task["reflection"].update(status="stopped", stop_reason=policy_stop or "search_budget_reserved_for_delivery")
             except TimeoutError as error:
                 startup_failed = assembling
-                timeout_error = error
+                if reflection_started and not deadline_reached():
+                    task["reflection"].update(status="failed", error=asdict(runtime_error_info(error)))
+                    warnings.append(f"Scene reflection failed; delivering the best verified allocation: {error}")
+                else:
+                    timeout_error = error
+            except HookRejectedError as error:
+                task["reflection"].update(status="failed", error=asdict(runtime_error_info(error)))
+                raise
+            except Exception as error:
+                if not reflection_started:
+                    raise
+                task["reflection"].update(status="failed", error=asdict(runtime_error_info(error)))
+                warnings.append(f"Scene reflection failed; delivering the best verified allocation: {error}")
 
             # Stop workers before selecting from this task's durable allocations.
             if jobs is not None:
@@ -278,6 +340,8 @@ class SceneTaskRunner:
                 )
         except (KeyboardInterrupt, AgentCancelled):
             task.update(status="cancelled", error=None)
+            if reflection_started:
+                task["reflection"].update(status="stopped", stop_reason="user_cancelled")
         except Exception as error:
             startup_failed = assembling
             task.update(status="failed", error=asdict(runtime_error_info(error)))
@@ -293,7 +357,7 @@ class SceneTaskRunner:
                     jobs.cancel_and_discard(task_id)
                 task["elapsed_seconds"] = monotonic() - started_at
                 try:
-                    session.record_application_event("scene_task", task.copy())
+                    session.record_application_event("scene_task", deepcopy(task))
                 except (OSError, ValueError) as error:
                     warnings.append(f"Could not persist scene task status: {error}")
                 try:
@@ -305,24 +369,31 @@ class SceneTaskRunner:
                     if summarize:
                         self.callbacks.on_phase("running", ())
                         control.raise_if_cancelled()
+                        measured = summarize_measured_run(self._memory_database, task_id)
                         if task["status"] == "timed_out" or deadline_reached():
-                            summary = summarize_budget_limited_run(self._memory_database, task_id)
+                            summary = measured
                         else:
+                            archive_deadline = min(deadline, monotonic() + 12.0)
+
+                            def check_archive_cancelled():
+                                control.raise_if_cancelled()
+                                if monotonic() >= archive_deadline:
+                                    raise AgentCancelled
+
                             plane.scene_memory.on_call = lambda call: session.auxiliary_model_completed(
                                 call, model=plane.provider.model_name, turn_id=task_id,
                             )
                             try:
                                 summary = plane.scene_memory.summarize(
-                                    self._memory_database, task_id, check_cancelled=execution_control.raise_if_cancelled,
+                                    self._memory_database, task_id, check_cancelled=check_archive_cancelled,
                                 )
                             except AgentCancelled:
                                 control.raise_if_cancelled()
-                                if not deadline_reached():
-                                    raise
-                                summary = summarize_budget_limited_run(self._memory_database, task_id)
+                                summary = measured
+                        memory_ids = tuple(dict.fromkeys((*measured.memory_ids, *summary.memory_ids)))
                         task["experience"] = {
-                            "status": "empty" if summary.status == "completed" and not summary.memory_ids else summary.status,
-                            "memory_ids": list(summary.memory_ids), "elapsed_seconds": monotonic() - experience_started,
+                            "status": "completed" if memory_ids else "empty" if summary.status == "completed" else summary.status,
+                            "memory_ids": list(memory_ids), "elapsed_seconds": monotonic() - experience_started,
                             "error": summary.error,
                         }
                         if summary.status == "failed":
@@ -338,7 +409,7 @@ class SceneTaskRunner:
             finally:
                 task["elapsed_seconds"] = monotonic() - started_at
                 try:
-                    session.record_application_event("scene_task", task.copy())
+                    session.record_application_event("scene_task", deepcopy(task))
                 except (OSError, ValueError) as error:
                     warnings.append(f"Could not persist scene experience status: {error}")
                 try:

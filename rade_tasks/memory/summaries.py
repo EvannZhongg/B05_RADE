@@ -97,9 +97,6 @@ def load_scene_evidence(database: Path, scene_run_id: str) -> SceneEvidence:
 def validate_output(content: str, available: set[tuple[str, str]]) -> list[dict[str, object]]:
     try:
         output = json.loads(content)
-        # Some JSON-object routes wrap the response in one array element.
-        if isinstance(output, list) and len(output) == 1 and isinstance(output[0], dict) and set(output[0]) == {"memories"}:
-            output = output[0]
         _json(output)
     except (ValueError, TypeError) as error:
         raise SummaryError("model response must be plain JSON") from error
@@ -278,8 +275,8 @@ def summarize_scene_run(database: Path, scene_run_id: str,
         return SummaryResult("failed", scene_run_id, error=reason)
 
 
-def summarize_budget_limited_run(database: Path, scene_run_id: str) -> SummaryResult:
-    """Retain measured algorithm outcomes without starting a model after the deadline."""
+def summarize_measured_run(database: Path, scene_run_id: str) -> SummaryResult:
+    """Retain one measured outcome before any optional model extraction."""
     def generate(evidence: SceneEvidence) -> list[dict]:
         from ..scene import SceneState
         from ..knowledge import scene_scope
@@ -301,10 +298,10 @@ def summarize_budget_limited_run(database: Path, scene_run_id: str) -> SummaryRe
         status = result.get("status", content.get("status"))
         return [{
             "memory_type": "evaluation_lesson" if score is not None else "failure_lesson",
-            "title": f"Budget-limited observation: {strategy['strategy_id']}",
-            "summary": f"Scene budget expired. Observed {status}; expected value {score}; "
+            "title": f"Measured observation: {strategy['strategy_id']}",
+            "summary": f"Observed {status}; expected value {score}; "
                        f"baseline {evidence.scene_run['baseline_expected_value']}; job elapsed {content.get('elapsed_seconds')} seconds.",
-            "problem": "Scene execution exhausted its budget", "cause": None,
+            "problem": "Select a strategy using measured scene outcomes", "cause": None,
             "strategy": _json(strategy),
             "outcome": _json({"status": status, "expected_value": score, "diagnostic": result.get("diagnostic")}),
             "experience_rule": f"For shape {shape}, validate {strategy['strategy_id']}@{strategy['version']} "
@@ -314,7 +311,7 @@ def summarize_budget_limited_run(database: Path, scene_run_id: str) -> SummaryRe
             "applicable_conditions": {"conditions": [f"Observed shape {shape}; exact configuration requires retesting"]},
             "confidence": 0.5, "status": "candidate" if score is not None else "needs_review",
             "evidence": [{"source_type": observed.source_type, "source_id": observed.source_id,
-                          "description": "Measured experiment at scene deadline"}],
+                          "description": "Independently evaluated experiment"}],
         }]
 
     return summarize_scene_run(database, scene_run_id, generate, method="deterministic")

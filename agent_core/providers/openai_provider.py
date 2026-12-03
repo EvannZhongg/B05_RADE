@@ -3,6 +3,7 @@
 import json
 from importlib.metadata import version
 from typing import Callable
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -28,7 +29,12 @@ class OpenAIProvider(ModelProvider):
     @property
     def supports_response_schema(self) -> bool:
         name = model_name(self._model)
-        return name is not None and bool(model_info(name))
+        if name is not None and model_info(name):
+            return True
+        # Capability belongs to the model route; an arbitrary compatible relay is not sufficient.
+        return (self._model == "qwen3.8-27b" and self._api == "chat_completions"
+                and urlsplit(self._base_url or "").hostname == "dashscope.aliyuncs.com"
+                and urlsplit(self._base_url).path.rstrip("/") == "/compatible-mode/v1")
 
     @classmethod
     def model_info_for(cls, model: str, base_url: str | None = None) -> dict[str, object]:

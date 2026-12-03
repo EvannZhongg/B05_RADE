@@ -445,7 +445,8 @@ class TestExperimentBridge(BridgeTestCase):
                 ),))
             return LLMResponse(content="Waiting for candidate")
 
-        with patch("agent_runtime.plane_manager.BUILTIN_STRATEGIES", (*BUILTIN_STRATEGIES, self.strategy)):
+        with (patch("agent_runtime.plane_manager.BUILTIN_STRATEGIES", (*BUILTIN_STRATEGIES, self.strategy)),
+              patch("agent_runtime.scene_search.SceneSearch.MIN_GAIN_FRACTION", -1)):
             plane = bridge.host.planes.ensure(bridge.host.sessions)
             with (
                 patch.object(plane.provider, "count_input_tokens", return_value=1),
@@ -498,7 +499,7 @@ class TestExperimentBridge(BridgeTestCase):
         assert result["status"] == "completed"
         assert result["baseline_expected_value"] == 10.0
         assert result["expected_value"] == 17.0
-        assert result["experiment_id"] == results["candidate"]["experiments"][0]["experiment_id"]
+        assert result["experiment_id"] == json.loads(session.items[0].content)["initial_fast"]["experiment_id"]
         reflection = results["reflection"]
         assert reflection["status"] == "verified"
         assert reflection["source"] == {
@@ -506,7 +507,7 @@ class TestExperimentBridge(BridgeTestCase):
             "scene_digest": result["scene_digest"],
             "source_path": json.loads(session.items[0].content)["source_path"],
         }
-        assert reflection["evidence"][1]["experiment_id"] == result["experiment_id"]
+        assert reflection["evidence"][1]["experiment_id"] == results["candidate"]["experiments"][0]["experiment_id"]
         output_path = root / "output" / "rethink" / source.name
         assert Path(result["output_path"]) == output_path
         assert json.loads(output_path.read_text(encoding="utf-8")) == {"results": [2, 1]}
@@ -543,7 +544,7 @@ class TestExperimentBridge(BridgeTestCase):
                 return LLMResponse(content=None, tool_calls=(ToolCall("query", "knowledge_query", {}),))
             knowledge, = results["query"]["knowledge"]
             assert knowledge["knowledge_id"] == reflection["knowledge_id"]
-            memory, = results["query"]["memories"]
+            memory = next(item for item in results["query"]["memories"] if item["title"] == "Observed strategy")
             assert memory["status"] == "candidate"
             if "memory-explain" not in results:
                 return LLMResponse(tool_calls=(ToolCall(

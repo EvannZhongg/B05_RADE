@@ -55,7 +55,7 @@ def scene_run(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("case, value", [
-    ("best", 17), ("foreign", 10), ("corrupt", 10),
+    ("best", 17), ("foreign", 17), ("corrupt", 17),
     ("cancel", None), ("export_failure", None), ("selection_deadline", 17),
 ])
 def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, value):
@@ -127,7 +127,8 @@ def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, va
         assert task["error"]["type"] == "TimeoutError"
         assert Path(task["output_path"]) == output
         assert json.loads(output.read_text(encoding="utf-8")) == {"results": [2, 1] if value == 17 else [1, 1]}
-        assert task["experiment_id"] == (candidate_ids[0] if value == 17 else task["baseline_experiment_id"])
+        assert task["experiment_id"] != candidate_ids[0]  # The earlier fast result already attained 17.
+        assert run.experiments.get(task["experiment_id"])["config_id"] == "fast"
     else:
         assert "output_path" not in task and "expected_value" not in task
         if case == "export_failure":
@@ -182,7 +183,7 @@ def test_deadline_without_any_valid_allocation_does_not_reuse_old_output(scene_r
 
 
 @pytest.mark.parametrize("status, memory_ids, expected", [("completed", ("memory-one",), "completed"),
-                                                        ("completed", (), "empty"), ("failed", (), "failed")])
+                                                        ("completed", (), "completed"), ("failed", (), "completed")])
 def test_experience_status_and_total_time_survive_result_delivery(scene_run, status, memory_ids, expected):
     from agent_runtime.scene_task_runner import latest_scene_task
 
@@ -200,7 +201,62 @@ def test_experience_status_and_total_time_survive_result_delivery(scene_run, sta
     outcome = run.run()
     assert outcome.task["status"] == "completed"
     assert outcome.task["experience"]["status"] == expected
-    assert outcome.task["experience"]["memory_ids"] == list(memory_ids)
+    assert set(memory_ids) <= set(outcome.task["experience"]["memory_ids"])
+    assert len(outcome.task["experience"]["memory_ids"]) == 1 + len(memory_ids)
     assert outcome.task["experience"]["elapsed_seconds"] == 2
     assert outcome.task["elapsed_seconds"] == outcome.task["solving_elapsed_seconds"] + 2
     assert latest_scene_task(run.session) == outcome.task
+
+
+@pytest.mark.parametrize("error_type", ["request", "stream", "timeout"])
+def test_provider_failure_delivers_verified_fast_and_keeps_failure_evidence(scene_run, error_type):
+    from agent_core import ProviderRequestError, ProviderStreamError
+    run = scene_run
+    run.plane.provider = SimpleNamespace(model_name="fake")
+    run.plane.scene_memory.summarize.return_value = SummaryResult("completed", "task")
+    error = TimeoutError("injected provider timeout") if error_type == "timeout" else (ProviderRequestError if error_type == "request" else ProviderStreamError)(
+        "injected provider failure", details={"http_status": 500},
+    )
+    run.plane.agent.run.side_effect = error
+    outcome = run.run()
+    assert outcome.task["status"] == "completed"
+    assert outcome.task["reflection"]["status"] == "failed"
+    assert outcome.task["reflection"]["error"]["details"] == ({} if error_type == "timeout" else {"http_status": 500})
+    assert outcome.task["expected_value"] == 17
+    assert outcome.task["experience"]["memory_ids"]
+    assert json.loads(Path(outcome.task["output_path"]).read_text()) == {"results": [2, 1]}
+    assert run.session.journal[0].payload["reflection"]["status"] == "skipped"
+
+
+def test_fast_baseline_is_reused_instead_of_rerunning_the_same_profile(scene_run):
+    run = scene_run
+    (run.root / "agent_config.json").write_text(json.dumps({"scene_task": {
+        "budget_seconds": 5, "baseline_strategy_id": "hungarian_local_search", "baseline_config_id": "fast",
+    }}))
+    run.plane.agent.run.return_value = AgentRunResult("done")
+    run.plane.provider = SimpleNamespace(model_name="fake")
+    run.plane.scene_memory.summarize.return_value = SummaryResult("completed", "task")
+    outcome = run.run()
+    assert outcome.task["status"] == "completed"
+    assert len(run.session.jobs) == 1
+    assert outcome.task["expected_value"] == outcome.task["baseline_expected_value"] == 17
+
+
+@pytest.mark.parametrize("proposal_status, pending, stopped", [("verified", 0, True), ("verified", 1, False), ("rejected", 0, False)])
+def test_policy_stop_waits_for_jobs_and_a_verified_reflection(scene_run, proposal_status, pending, stopped):
+    from agent_core import ToolResult, ToolResultEvent
+    run = scene_run
+    run.plane.provider = SimpleNamespace(model_name="fake")
+    run.plane.scene_memory.summarize.return_value = SummaryResult("completed", "task")
+
+    def reflect(_prompt, *, on_event, tools, turn_control, **kwargs):
+        tools.search.progress = lambda: {"stop_reason": "batch_limit_reached", "pending_experiments": pending}
+        on_event(ToolResultEvent(ToolResult("proposal", "reflection_propose", output={"status": proposal_status}), 1, 1))
+        assert turn_control.cancelled is stopped
+        turn_control.raise_if_cancelled()
+        return AgentRunResult("done")
+
+    run.plane.agent.run.side_effect = reflect
+    outcome = run.run()
+    assert outcome.task["status"] == "completed"
+    assert outcome.task["reflection"]["status"] == ("stopped" if stopped else "completed")

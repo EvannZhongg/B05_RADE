@@ -265,8 +265,8 @@ def test_expired_scene_delivers_and_learns_without_model_call(scene_run):
     assert len(outcome.task["experience"]["memory_ids"]) == 1
     run.plane.scene_memory.summarize.assert_not_called()
     memory = KnowledgeService(run.root / "knowledge.sqlite3").explain(outcome.task["experience"]["memory_ids"][0])
-    assert memory["status"] == "candidate" and "10.0" in memory["summary"]
-    assert memory["strategy_profiles"][0]["strategy_id"] == "marginal_greedy"
+    assert memory["status"] == "candidate" and "17.0" in memory["summary"]
+    assert memory["strategy_profiles"][0]["strategy_id"] == "hungarian_local_search"
 
 
 def test_summary_deadline_keeps_completed_delivery_and_measured_experience(scene_run):

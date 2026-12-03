@@ -100,6 +100,10 @@ def _outcome_documents(task_id: str, task: dict[str, object], digest: str | None
     if task.get("error") is not None:
         documents.append(make_document(task_id, "error", "task.error", _json(task["error"]), digest=digest,
                                    metadata={"source": "task.error"}))
+    reflection_error = (task.get("reflection") or {}).get("error")
+    if reflection_error is not None:
+        documents.append(make_document(task_id, "error", "task.reflection.error", _json(reflection_error), digest=digest,
+                                       metadata={"source": "task.reflection.error"}))
     return documents
 
 

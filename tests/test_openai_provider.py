@@ -152,6 +152,15 @@ class OpenAIProviderTest(unittest.TestCase):
         self.assertFalse(provider.supports_response_schema)
         self.assertTrue(self.provider().supports_response_schema)
 
+    def test_verified_qwen_route_supports_schema_without_claiming_other_relays(self):
+        for base_url, api, supported in (
+            ("https://dashscope.aliyuncs.com/compatible-mode/v1", "chat_completions", True),
+            ("https://relay.example/v1", "chat_completions", False),
+            ("https://dashscope.aliyuncs.com/compatible-mode/v1", "responses", False),
+        ):
+            provider = OpenAIProvider(model="qwen3.8-27b", api=api, base_url=base_url, max_context_tokens=131072)
+            self.assertEqual(provider.supports_response_schema, supported)
+
     def test_streams_text_and_reasoning_but_uses_completed_content(self):
         events = [
             {"type": "response.reasoning_summary_text.delta", "delta": "Thinking"},

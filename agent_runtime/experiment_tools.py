@@ -42,6 +42,8 @@ class ExperimentRunTool(Tool):
                 "Cancel one experiment with job_control(job_id), or the whole batch with job_control(action=cancel, group_id=batch_id). "
                 "timeout_seconds covers the experiment from submission, including queue and resource wait. "
                 "Every experiment also shares the scene deadline. "
+                "During scene search, submit at most the available slots (two maximum), after prior jobs complete. "
+                "Low marginal gain or two completed batches stop further submissions; record the measured reflection and finish. "
                 "Job completion automatically delivers validity, "
                 "metrics, diagnostics, actual configuration and result_ref, with a bounded comparison to the scene "
                 "baseline or optional baseline_experiment_id. No follow-up query is needed; the Agent waits for "
@@ -90,6 +92,11 @@ class ExperimentRunTool(Tool):
         turn_id = context.session.current_turn_id
         if turn_id is None:
             raise ValueError("experiment_run requires an active scene turn")
+        if context.search is not None:
+            return context.search.submit(
+                arguments["experiments"], context.scene, registrations=arguments.get("registrations"),
+                baseline_experiment_id=context.baseline_experiment_id,
+            )
         return context.experiments.submit_batch(
             arguments["experiments"], context.scene, turn_id, deadline=context.deadline,
             registrations=arguments.get("registrations"),

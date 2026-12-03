@@ -251,9 +251,9 @@ def test_preflight_budget_failure_is_tracked(archive):
     assert len(calls) == 1 and calls[0].status == "failed" and "context_budget_exceeded" in calls[0].error
 
 
-@pytest.mark.parametrize("content, status", [('[{"memories":[]}]', "completed"), ('[]', "failed"),
+@pytest.mark.parametrize("content, status", [('[{"memories":[]}]', "failed"), ('[]', "failed"),
                                              ('[{"memories":[]},{"memories":[]}]', "failed")])
-def test_only_single_response_envelope_is_normalized(archive, content, status):
+def test_array_response_envelopes_are_rejected(archive, content, status):
     path, _ = archive
     result = MemorySummarizer(FakeProvider(content)).summarize(path, "run-a")
     assert result.status == status

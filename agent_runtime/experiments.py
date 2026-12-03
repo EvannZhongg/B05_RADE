@@ -178,6 +178,8 @@ class ExperimentRunner:
                     result = {"request_id": request_id, "status": "rejected", "error": str(error)}
                     results.append(result)
                     audit("submission_rejected", result)
+            # Dispatch short profiles before long ones while preserving caller response order.
+            prepared.sort(key=lambda item: item[2].timeout_seconds)
             for item, strategy, profile, baseline, code, entrypoint in prepared:
                 request_id = item["request_id"]
                 audit("submission_started", {"request_id": request_id})

@@ -26,6 +26,10 @@ agent_runtime.RuntimeHost
 
 默认基线为 `multi_round_hungarian/default`；它是分轮求解的启发式算法，不代表整个分配问题的全局最优解。Agent 可调用已有实验与算法注册工具，复用相同执行与校验机制。
 
+开启反思时，Runtime 在基线之后自动运行 fast，再交给 Agent 查询知识和验证最多两批假设。搜索最多使用 120 秒，并从场景预算中预留最多 5 秒（短预算取 10%）给交付；每次模型请求刷新剩余搜索时间、当前最优值、边际收益和停止原因。一般反思异常仍经过同一结果校验与导出路径：合法结果成功写出时任务可为 `completed`，反思失败另存于 `task.reflection`。用户取消、实际场景预算超时、无合法结果和导出失败保持各自终态。
+
+交付后先归档一条确定性实测经验，再尝试一次模型提取；模型提取至多 12 秒、8192 输入 tokens、2048 生成 tokens，且不超过已有配置和 Provider 限额。不重试、不修补不合法响应，模型失败时保留已保存的比较证据和实测经验。当前已验证的 DashScope `qwen3.8-27b` Chat Completions 路由使用 JSON Schema；其他未知兼容路由仍按其已知能力处理。总耗时包含归档，`solving_elapsed_seconds` 单独记录分配交付耗时，不能将两者混用。
+
 实验入口已统一为[批量请求与独立 Job](experiment-batches.md)。所有模式的求解器都需要实际进程资源限制：Windows 使用 Job Object，Linux 使用已委派 cpu、memory、pids 控制器的可写 cgroup v2，并需要 `cgroup.kill`。普通 Docker 的默认只读 cgroup 挂载不满足该要求；以下容器启动参数只描述输入输出、配置和容器总资源，正式部署还须由宿主提供上述 cgroup 委派。缺少能力时实验会明确失败。
 
 ## 输入输出与配置核对

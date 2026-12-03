@@ -226,6 +226,24 @@ def test_duplicate_registrations_reject_before_any_side_effect(run):
     assert not runner._audit_root.exists()
 
 
+def test_short_profiles_dispatch_first_and_response_keeps_original_order(run):
+    runner, _, _, turn_id, jobs, _ = run
+    dispatched = []
+    original = runner._dispatch
+
+    def dispatch(strategy, config_id, *args, **kwargs):
+        dispatched.append(config_id)
+        return original(strategy, config_id, *args, **kwargs)
+
+    definition = registration(profiles={name: {"parameters": {"task": 0}, "seed": 0, "timeout_seconds": timeout}
+                                        for name, timeout in (("long", 20), ("short", 5), ("medium", 10))})
+    with patch.object(runner, "_dispatch", side_effect=dispatch):
+        result = submit(run, [trial(config_id=name) for name in ("long", "short", "medium")], registrations=[definition])
+    jobs.wait_for_turn(turn_id)
+    assert dispatched == ["short", "medium", "long"]
+    assert [runner.get(item["experiment_id"])["config_id"] for item in result["experiments"]] == ["long", "short", "medium"]
+
+
 def test_strategy_only_requests_get_generated_ids_and_preserve_original_request(run):
     runner, scene, session, turn_id, jobs, files = run
     context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene, deadline=monotonic() + 30)

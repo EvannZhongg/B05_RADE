@@ -162,6 +162,8 @@ class ContextManager:
     def build_request(
         self,
         tools: Iterable[ToolDefinition] = (),
+        *,
+        runtime_context: str | None = None,
     ) -> LLMRequest:
         messages: list[Message] = []
         stable_context = self._stable_runtime_context_message()
@@ -178,6 +180,8 @@ class ContextManager:
         dynamic_context = self._dynamic_runtime_context_message()
         if dynamic_context is not None:
             messages.append(dynamic_context)
+        if runtime_context:
+            messages.append(Message(role="system", content=runtime_context))
         return LLMRequest(
             system_prompt=self._system_prompt,
             messages=tuple(messages),

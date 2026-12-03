@@ -185,6 +185,7 @@ class Agent:
         input_source: str = "user",
         *,
         tools: ToolSet | None = None,
+        runtime_context: Callable[[], str] | None = None,
     ) -> AgentRunResult:
         try:
             result = self._run(
@@ -194,6 +195,7 @@ class Agent:
                 turn_control,
                 input_source,
                 self._tools if tools is None else tools,
+                runtime_context,
             )
         except (KeyboardInterrupt, AgentCancelled):
             self._cancel_jobs(self._session.current_turn_id)
@@ -228,6 +230,7 @@ class Agent:
         turn_control: TurnControl | None,
         input_source: str,
         tools: ToolSet,
+        runtime_context: Callable[[], str] | None,
     ) -> AgentRunResult:
         turn_id = self._session.begin_turn(turn_id)
         tool_batch_executor = ToolBatchExecutor(
@@ -276,7 +279,9 @@ class Agent:
         while True:
             continuation.raise_if_cancelled()
             continuation.apply_jobs()
-            request = self._context.build_request(tools.definitions)
+            request = self._context.build_request(
+                tools.definitions, runtime_context=runtime_context() if runtime_context else None,
+            )
             token_estimate = self._context.measure_input_tokens(request)
             input_tokens = token_estimate.tokens
             if on_event is not None:

@@ -56,7 +56,7 @@ sum_j v[j] * (1 - product_{i assigned to j}(1 - P[i][j]))
 
 ## 配置模型
 
-模型默认配置统一维护在 [`agent_runtime/defaults/provider_config.json`](../agent_runtime/defaults/provider_config.json)，容器沿用现有 Runtime 配置初始化流程。当前默认 Provider 为 `qwen`，使用 `DASHSCOPE_API_KEY` 环境变量。需要接入主办方指定模型时，在该文件中修改默认 Provider 对应的 `base_url`、`model` 和实际上下文容量，再构建镜像。
+模型默认配置统一维护在 [`agent_runtime/defaults/provider_config.json`](../agent_runtime/defaults/provider_config.json)，容器沿用现有 Runtime 配置初始化流程。当前默认 Provider 为 `contest`，读取 `LLM_MODEL`、`LLM_BASE_URL` 和 `LLM_API_KEY`，协议为 Chat Completions。需要接入主办方指定模型时，通过这三个环境变量配置，不把模型名、地址或密钥写入镜像。
 
 `api_key` 支持直接填写字符串或 `${环境变量名}`。密钥可从容器环境或配置目录 `.env` 提供。`base_url` 必须从容器内部可达；模型服务运行在另一台主机时填写该主机的地址。Windows Docker Desktop 访问宿主机服务可使用 `host.docker.internal`。本镜像只部署 Agent，通过 API 访问模型服务，不包含模型权重或推理服务。
 
@@ -80,11 +80,11 @@ docker run --rm --init \
   --mount type=bind,src="$(pwd)/contest-input",dst=/input,readonly \
   --mount type=bind,src="$(pwd)/contest-output",dst=/output \
   --mount type=bind,src="$(pwd)/.RADE",dst=/.RADE \
-  -e DASHSCOPE_API_KEY \
+  -e LLM_BASE_URL -e LLM_API_KEY -e LLM_MODEL \
   rade-contest:1.0 --task all --test --out-dir /output
 ```
 
-在宿主环境中设置默认 Provider 引用的 `DASHSCOPE_API_KEY`，或改用 `.RADE/.env`；切换 Provider 后传入其对应环境变量。不要将真实密钥写入 Dockerfile。镜像构建上下文通过 `.dockerignore` 仅包含所需源码与依赖定义，排除本地配置、密钥、自测答案、运行目录、前端构建产物和 Node 依赖。赛题批处理不需要 Node、GUI HTTP 服务或 GPU。
+在宿主环境中设置默认 Provider 引用的 `LLM_BASE_URL`、`LLM_API_KEY` 和 `LLM_MODEL`，或改用 `.RADE/.env`。不要将真实密钥写入 Dockerfile。镜像构建上下文通过 `.dockerignore` 仅包含所需源码与依赖定义，排除本地配置、密钥、自测答案、运行目录、前端构建产物和 Node 依赖。赛题批处理不需要 Node、GUI HTTP 服务或 GPU。
 
 镜像使用 `uv 0.10.0` 和 `uv sync --frozen --no-dev --no-editable` 安装项目。当前算法实现使用 Python 标准库，不使用 PyTorch、TensorFlow、Scikit-learn 等训练框架；直接依赖锁定版本包括 OpenAI SDK 2.54.0、LiteLLM 1.105.0、MCP 2.2.0、tiktoken 0.14.0、httpx 0.28.1、httpx2 2.13.0、jsonschema 4.26.0、python-dotenv 1.2.3、PyYAML 6.0.3，完整清单见 `uv.lock`。
 

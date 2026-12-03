@@ -128,7 +128,7 @@ class ConfigTest(unittest.TestCase):
             agent_config = json.loads(created[1].read_text(encoding="utf-8"))
             self.assertEqual(
                 provider_config["main_agent"]["provider"],
-                "qwen",
+                "contest",
             )
             self.assertEqual(set(provider_config), {"main_agent", "providers"})
             self.assertIn("openai", provider_config["providers"])

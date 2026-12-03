@@ -1,5 +1,5 @@
 {
-  "main_agent": {"provider": "qwen"},
+  "main_agent": {"provider": "contest"},
   "providers": {
     "openai": {
       "model": "gpt-5",
@@ -32,6 +32,13 @@
       "api_key": "ollama",
       "api": "chat_completions",
       "max_context_tokens": 16384
+    },
+    "contest": {
+      "model": "${LLM_MODEL}",
+      "base_url": "${LLM_BASE_URL}",
+      "api_key": "${LLM_API_KEY}",
+      "api": "chat_completions",
+      "max_context_tokens": 131072
     }
   }
 }

@@ -3,6 +3,7 @@
 import json
 from importlib.metadata import version
 from typing import Callable
+from uuid import uuid4
 
 import httpx
 from openai import APIConnectionError, APIError, APIStatusError, DefaultHttpxClient, OpenAI
@@ -52,7 +53,7 @@ class OpenAIProvider(ModelProvider):
             TokenCounter(model)
         resolved = api or ("chat_completions" if deepseek else "responses")
         with OpenAI(
-            api_key="RADE-warmup",
+            api_key=uuid4().hex,
             http_client=DefaultHttpxClient(verify=shared_ssl_context()),
         ) as client:
             # Resource properties import wire schemas but send no request.

@@ -55,7 +55,9 @@ RADE
 首次启动会在项目根目录初始化 `.RADE/`。退出 TUI 后，创建 `.RADE/.env` 并填入默认 Provider 所需的环境变量，例如：
 
 ```dotenv
-DASHSCOPE_API_KEY=your-api-key
+LLM_BASE_URL=your-model-gateway/v1
+LLM_API_KEY=your-api-key
+LLM_MODEL=your-model-name
 ```
 
 配置完成后重新启动 TUI：

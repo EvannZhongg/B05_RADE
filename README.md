@@ -55,7 +55,9 @@ RADE
 The first launch initializes `.RADE/` in the project root. After quitting the TUI, create `.RADE/.env` and fill in the environment variables required by the default provider, for example:
 
 ```dotenv
-DASHSCOPE_API_KEY=your-api-key
+LLM_BASE_URL=your-model-gateway/v1
+LLM_API_KEY=your-api-key
+LLM_MODEL=your-model-name
 ```
 
 Then restart the TUI:

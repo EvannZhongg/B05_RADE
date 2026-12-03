@@ -69,6 +69,9 @@ class ProviderSelectionTest(unittest.TestCase):
         "DEEPSEEK_API_KEY": "test-key",
         "DASHSCOPE_API_KEY": "test-key",
         "OPENROUTER_KEY": "test-key",
+        "LLM_MODEL": "qwen3.8-27b",
+        "LLM_BASE_URL": "https://relay.example/v1",
+        "LLM_API_KEY": "test-key",
     })
     def test_default_providers_use_supported_protocols_and_wire_model_ids(self):
         expected = {
@@ -77,6 +80,7 @@ class ProviderSelectionTest(unittest.TestCase):
             "qwen": ("chat_completions", "qwen3.8-27b"),
             "openrouter": ("chat_completions", "openai/gpt-5"),
             "ollama": ("chat_completions", "llama3.1"),
+            "contest": ("chat_completions", "qwen3.8-27b"),
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

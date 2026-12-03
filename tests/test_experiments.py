@@ -69,7 +69,7 @@ def experiment_run(tmp_path, strategy):
     files_path = run_directory / "files"
     files_path.mkdir(parents=True)
     files = Workspace(files_path)
-    source = tmp_path / "scene1_1.json"
+    source = tmp_path / "scene1_0_2_2.json"
     source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
     with store.open_journal("run") as sink:
         session = Session("run")
@@ -204,7 +204,7 @@ def test_can_cancel_a_running_solver(experiment_run, tmp_path):
 def test_comparison_rejects_different_source_snapshots(experiment_run, tmp_path):
     runner, scene, turn_id, jobs, files, deadline = experiment_run
     baseline = runner.submit("fixture", "baseline", scene, turn_id, deadline=deadline)["experiment_id"]
-    source = tmp_path / "scene1_1.json"
+    source = tmp_path / "scene1_0_2_2.json"
     source.write_text(source.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     changed = prepare_scene_input(tmp_path, source.name, files)
     with pytest.raises(ValueError, match="same scene snapshot"):
@@ -228,7 +228,7 @@ def test_invalid_experiment_cannot_be_used_as_a_submission_baseline(experiment_r
 
 def test_marginal_greedy_accounts_for_previous_assignments_and_breaks_ties_by_task_index():
     scene = SceneState('{"P":[[0.5,0.5,1],[0.5,0.5,1],[0,0,1]],"v":[10,10,-1]}').snapshot
-    assert solve(scene, {}, seed=0) == [0, 1, None]
+    assert solve(scene, {}, seed=0) == [0, 1, 0]
 
 
 def test_builtin_baseline_is_discoverable_and_runs_in_the_worker(experiment_run):
@@ -253,7 +253,7 @@ def test_builtin_baseline_is_discoverable_and_runs_in_the_worker(experiment_run)
 
 def test_hungarian_local_improvement_is_compared_adopted_and_retained_as_knowledge(experiment_run, tmp_path):
     _, _, turn_id, jobs, files, deadline = experiment_run
-    path = tmp_path / "scene1_1.json"
+    path = tmp_path / "scene1_0_5_3.json"
     path.write_text(json.dumps({
         "P": [[.8, 1, .5], [.5, .2, .2], [0, .5, 1], [.8, 1, 0], [.5, 1, 1]],
         "v": [10, 10, 10],
@@ -273,7 +273,7 @@ def test_hungarian_local_improvement_is_compared_adopted_and_retained_as_knowled
     assert comparison["comparison"]["expected_value_delta"] >= .3 - 1e-10
     selected = select_result(scene.state.snapshot, runner.allocations(scene, [baseline_id, candidate_id]))
     assert selected.experiment_id == candidate_id
-    assert json.loads(selected.to_json())["allocation"] == runner.evidence(candidate_id)[1]
+    assert json.loads(selected.to_json())["results"] == [task + 1 for task in runner.evidence(candidate_id)[1]]
     service = KnowledgeService(tmp_path / "knowledge.sqlite3")
     reflection = service.propose(
         ReflectionProposal(
@@ -321,8 +321,8 @@ def test_500_task_feedback_is_bounded_and_full_metrics_survive_restore(experimen
     probabilities = [[0.0] * 500 for _ in range(20)]
     for worker, row in enumerate(probabilities):
         row[worker], row[worker + 20] = .5, .9
-    (tmp_path / "scene1_1.json").write_text(json.dumps({"P": probabilities, "v": [10] * 500}), encoding="utf-8")
-    scene = prepare_scene_input(tmp_path, "scene1_1.json", files)
+    (tmp_path / "scene1_0_20_500.json").write_text(json.dumps({"P": probabilities, "v": [10] * 500}), encoding="utf-8")
+    scene = prepare_scene_input(tmp_path, "scene1_0_20_500.json", files)
     files.resolve_path("solver.py").write_text(
         'def solve(scene, parameters, *, seed):\n'
         '    return [i + parameters["offset"] for i in range(len(scene.P))]\n', encoding="utf-8",
@@ -381,7 +381,7 @@ class TestExperimentBridge(BridgeTestCase):
         bridge.open_session(message)
         inputs = root / "input"
         inputs.mkdir(exist_ok=True)
-        source = inputs / "scene1_1.json"
+        source = inputs / "scene1_0_2_2.json"
         source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
 
         def respond(request, *_):
@@ -506,7 +506,7 @@ class TestExperimentBridge(BridgeTestCase):
         assert reflection["evidence"][1]["experiment_id"] == result["experiment_id"]
         output_path = root / "output" / "rethink" / source.name
         assert Path(result["output_path"]) == output_path
-        assert json.loads(output_path.read_text(encoding="utf-8")) == {"allocation": [1, 0]}
+        assert json.loads(output_path.read_text(encoding="utf-8")) == {"results": [2, 1]}
 
         restored = bridge.host.sessions.store.load(session.session_id)
         assert next(event.payload for event in reversed(restored.journal)
@@ -522,7 +522,7 @@ class TestExperimentBridge(BridgeTestCase):
         assert len(restored_result["comparison"]["task_deltas"]) == 2
         assert len(jobs.get(results["candidate"]["experiment_id"]).result_summary["task_metrics"]) == 2
 
-        second_source = inputs / "scene1_2.json"
+        second_source = inputs / "scene1_1_2_2.json"
         second_source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,9]}', encoding="utf-8")
         other_bridge, other_stdout = self.make_bridge([], root)
         other_bridge.open_session(message)
@@ -586,7 +586,7 @@ class TestSceneModes(BridgeTestCase):
             patch.object(bridge.host.planes, "ensure", side_effect=AssertionError("Agent assembly")),
             patch.object(KnowledgeService, "_connect", side_effect=AssertionError("knowledge access")),
         ):
-            bridge.run_scene_task({"turn_id": "baseline", "scene_input": "scene1_1.json", "mode": "norethink"})
+            bridge.run_scene_task({"turn_id": "baseline", "scene_input": "scene1_0_2_2.json", "mode": "norethink"})
 
         terminal = emitted(stdout)[-1]
         assert terminal["type"] == "scene_task_completed", terminal
@@ -595,9 +595,9 @@ class TestSceneModes(BridgeTestCase):
         assert task["mode"] == "norethink"
         assert task["experiment_id"] == task["baseline_experiment_id"]
         assert task["expected_value"] == task["baseline_expected_value"]
-        output = root / "output" / "norethink" / "scene1_1.json"
+        output = root / "output" / "norethink" / "scene1_0_2_2.json"
         assert Path(task["output_path"]) == output
-        assert json.loads(output.read_text(encoding="utf-8")) == {"allocation": [0, 1]}
+        assert json.loads(output.read_text(encoding="utf-8")) == {"results": [1, 2]}
         assert not (root / "output" / "rethink").exists()
         with closing(sqlite3.connect(root / "knowledge.sqlite3")) as db:
             assert db.execute("SELECT mode FROM scene_runs").fetchone()[0] == "norethink"
@@ -608,13 +608,13 @@ class TestSceneModes(BridgeTestCase):
         assert not session.turns
         restored = bridge.host.sessions.store.load(session.session_id)
         assert restored.journal[-1].payload == task
-        assert json.loads(restored.items[0].content)["filename"] == "scene1_1.json"
+        assert json.loads(restored.items[0].content)["filename"] == "scene1_0_2_2.json"
 
     def test_unknown_mode_fails_without_assembling_the_agent(self):
         bridge, stdout = self.make_bridge([])
         bridge.open_session(open_session_message(bridge.host.config_directory))
         with patch.object(bridge.host.planes, "ensure", side_effect=AssertionError("Agent assembly")):
-            bridge.run_scene_task({"turn_id": "invalid", "scene_input": "scene1_1.json", "mode": "../rethink"})
+            bridge.run_scene_task({"turn_id": "invalid", "scene_input": "scene1_0_2_2.json", "mode": "../rethink"})
         terminal = emitted(stdout)[-1]
         assert terminal["type"] == "scene_task_failed"
         assert terminal["error"]["message"] == "mode must be norethink or rethink"
@@ -624,7 +624,7 @@ class TestSceneModes(BridgeTestCase):
         bridge.open_session(open_session_message(bridge.host.config_directory))
         bridge.submit({
             "type": "scene_task_start", "turn_id": "baseline",
-            "scene_input": "scene1_1.json", "mode": "norethink",
+            "scene_input": "scene1_0_2_2.json", "mode": "norethink",
         })
         bridge.submit({"type": "user_steer", "turn_id": "baseline", "steer_id": "s", "text": "try another profile"})
         bridge.submit({"type": "cancel", "turn_id": "baseline"})

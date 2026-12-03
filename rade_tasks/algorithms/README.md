@@ -7,22 +7,22 @@
 ## 模型与接口
 
 `SceneSnapshot.P` 的行对应处理单元，列对应任务，`v` 与列对齐。
-每个处理单元最多选择一个任务，同一任务可以分配多个处理单元。
+每个处理单元必须且只能选择一个任务，同一任务可以分配多个处理单元。
 沿用场景的乘积概率模型，目标为：
 
 ```text
 F = Σ_j v_j · [1 − Π_{i: allocation[i] = j}(1 − P[i][j])]
 ```
 
-所有实现遵守 `base.py` 的 `Solver` 签名：
+所有实现遵守 `base.py` 的 `Solver` 签名；内置策略版本为 2.0.0，此版本要求完整分配，不读取旧版未分配结果：
 
 ```python
-solve(scene, parameters, *, seed) -> list[int | None]
+solve(scene, parameters, *, seed) -> list[int]
 ```
 
-返回列表与原始矩阵行顺序一致，任务索引从 **0** 开始，`None` 表示空闲。
+返回列表与原始矩阵行顺序一致，内部任务索引从 **0** 开始，不接受 `None`、缺项或越界索引。最终提交由 `rade_tasks.results` 转换为官方一基任务编号，输出 `{"results": [...]}`。
 输入解析和校验复用 `rade_tasks.scene.SceneState`，价值复算复用
-`rade_tasks.evaluation.evaluate`。不分配零增益或负增益的组合。
+`rade_tasks.evaluation.evaluate`。零成功率或非正收益的单元也必须分配任务。
 贪心与多轮匹配为确定性算法；局部搜索的 `seed` 用于随机扰动重启。
 
 ## 注册策略
@@ -37,8 +37,8 @@ Agent 使用 `algorithm_write` / `algorithm_edit` 编写 `algorithms/` 下的独
 
 | strategy_id | 决策方式 | 配置与进程超时上限 |
 |---|---|---:|
-| `marginal_greedy` | 按行顺序逐个选择最大正边际收益任务 | `default` / `reverse`：30 秒 |
-| `global_marginal_greedy` | 每次扫描所有未分配处理单元与任务，选择最大正边际收益 | `default`：30 秒 |
+| `marginal_greedy` | 按行顺序逐个选择最大边际收益任务 | `default` / `reverse`：30 秒 |
+| `global_marginal_greedy` | 每次扫描所有未分配处理单元与任务，选择最大边际收益 | `default`：30 秒 |
 | `multi_round_hungarian` | 默认基线；每轮对剩余处理单元执行矩形最大权匹配，更新失败概率后继续 | `default`：30 秒 |
 | `hungarian_local_search` | 匹配种子 + 单元改派 + 两单元交换 + 随机重启 | `fast`：5 秒；`thorough`：35 秒 |
 | `multi_round_min_cost_flow` | 使用容量为 1 的最小费用流求解同样的逐轮匹配 | `default`：300 秒 |
@@ -89,7 +89,7 @@ print(evaluate(scene, allocation))
 ## 匹配种子的局部搜索
 
 `hungarian_local_search` 包含两种明确的邻域：单个处理单元改派到任意任务，
-以及两个处理单元交换当前任务（包括一方空闲）。两点邻域仅指交换，
+以及两个处理单元交换当前任务。两点邻域仅指交换，
 不穷举两个处理单元同时改派到任意两个任务。
 
 令 `q_j` 为任务所有已分配单元的联合失败概率，`q_{a,-i}` 为去掉单元 `i`
@@ -114,7 +114,7 @@ print(evaluate(scene, allocation))
 | `thorough` | 30 秒 | 32 | 35 秒 |
 
 预算是上限，达到重启次数后可以提前结束。每次重启从当前最优解出发，随机选取
-约 5% 的可用单元（至少 2 个，不超过可用数量），重新选择任务或空闲，再执行局部搜索。
+约 5% 的可用单元（至少 2 个，不超过可用数量），重新选择任务，再执行局部搜索。
 扰动本身允许退化，只有完整复算后优于当前最优解的结果才能替换它。
 `seed` 控制单元抽样和重新分配；未触及时间上限时，相同输入、参数与种子可复现。
 触及时间上限时，机器负载可能影响完成的邻域扫描及重启数量。
@@ -215,7 +215,7 @@ python -m pytest tests/test_allocation_algorithms.py tests/test_hungarian_local_
 ```
 
 匹配内核对照小矩形矩阵的穷举最优解，覆盖转置、并列、负权、零权和反向边改派。
-分配测试覆盖多轮协同、饱和任务、空闲单元、非正价值、确定性和乘积公式复算，
+分配测试覆盖多轮协同、饱和任务、零成功率单元、非正价值、确定性和乘积公式复算，
 并通过现有执行进程验证注册入口和输出协议。局部搜索测试覆盖仅交换可改进的局部解、
 单点改派、严格单调采纳、邻域局部最优、随机种子、预算截止和默认基线配置。
 

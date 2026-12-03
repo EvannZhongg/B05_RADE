@@ -36,7 +36,7 @@ def test_relocations_and_swaps_escape_hungarian_solution(matrix, requires_swap):
     scene = SceneSnapshot(matrix, (10, 10, 10))
     baseline = hungarian(scene, {}, seed=0)
     if requires_swap:
-        for worker, task in itertools.product(range(len(matrix)), [None, 0, 1, 2]):
+        for worker, task in itertools.product(range(len(matrix)), range(3)):
             candidate = baseline.copy()
             candidate[worker] = task
             assert value(scene, candidate) <= value(scene, baseline)
@@ -51,7 +51,7 @@ def test_descent_is_monotonic_and_reaches_relocation_swap_local_optimum():
             tuple(tuple(rng.choice([0, .2, .5, 1]) for _ in range(4)) for _ in range(7)),
             (-10, 0, 7, 10),
         )
-        start = [rng.choice([None, 2, 3]) for _ in scene.P]
+        start = [rng.randrange(4) for _ in scene.P]
         measured = []
 
         def record(snapshot, allocation):
@@ -63,7 +63,7 @@ def test_descent_is_monotonic_and_reaches_relocation_swap_local_optimum():
             result = local._descent(scene, start.copy(), monotonic() + 2)
         assert measured == sorted(measured)
         final = value(scene, result)
-        for worker, task in itertools.product(range(7), [None, 0, 1, 2, 3]):
+        for worker, task in itertools.product(range(7), range(4)):
             candidate = result.copy()
             candidate[worker] = task
             assert value(scene, candidate) <= final + 1e-10

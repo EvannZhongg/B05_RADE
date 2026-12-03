@@ -86,5 +86,5 @@ def maximum_weight_matching(weights: list[list[float]]) -> list[tuple[int, int]]
 
 def solve(
     scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
-) -> list[int | None]:
+) -> list[int]:
     return allocate_rounds(scene, maximum_weight_matching)

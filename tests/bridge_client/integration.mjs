@@ -6,7 +6,7 @@ import { PROTOCOL_VERSION } from '@rade/protocol';
 
 const jsonText = '{"P":[[0,0.5],[1,0],[0.25,0.75]],"v":[12,25]}';
 await mkdir('input', { recursive: true });
-await writeFile('input/scene1_1.json', jsonText);
+await writeFile('input/scene1_0_3_2.json', jsonText);
 await writeFile('input/other.json', jsonText);
 const messages = [];
 let sourcePath;
@@ -42,9 +42,9 @@ function handleMessage(message) {
     client.send({ type: 'list_input_scenes' }, 'main');
   }
   if (message.type === 'input_scenes_listed') {
-    assert.deepEqual(message.filenames, ['scene1_1.json']);
+    assert.deepEqual(message.filenames, ['scene1_0_3_2.json']);
     stage = 'complete';
-    client.send({ type: 'scene_task_start', turn_id: 'complete', scene_input: 'scene1_1.json' }, 'main');
+    client.send({ type: 'scene_task_start', turn_id: 'complete', scene_input: 'scene1_0_3_2.json' }, 'main');
   }
   if (message.type === 'scene_task_received' && message.turn_id === 'complete') {
     client.send({ type: 'user_steer', turn_id: 'complete', steer_id: 'steer-1', text: 'Use this answer' }, 'main');
@@ -59,7 +59,7 @@ function handleMessage(message) {
     const input = message.transcript.items.find(item => item.role === 'user').content;
     assert.equal(typeof input, 'string');
     const features = JSON.parse(input);
-    assert.equal(features.filename, 'scene1_1.json');
+    assert.equal(features.filename, 'scene1_0_3_2.json');
     assert.equal(features.T.count, 2);
     assert.equal(features.W.count, 3);
     assert.equal(features.P.positive_fraction, 0.666667);
@@ -68,7 +68,7 @@ function handleMessage(message) {
     assert.equal(features.V.total_value, 37);
     sourcePath = features.source_path;
     stage = 'cancel';
-    client.send({ type: 'scene_task_start', turn_id: 'cancel', scene_input: 'scene1_1.json' }, 'main');
+    client.send({ type: 'scene_task_start', turn_id: 'cancel', scene_input: 'scene1_0_3_2.json' }, 'main');
     client.cancel('cancel', 'main');
   }
   if (message.type === 'scene_task_cancelled') {
@@ -77,7 +77,7 @@ function handleMessage(message) {
     assert.ok(message.transcript.items.length > 0);
     stage = 'failure';
     client.send({
-      type: 'scene_task_start', turn_id: 'failure', scene_input: 'scene1_2.json',
+      type: 'scene_task_start', turn_id: 'failure', scene_input: 'scene1_1_2_2.json',
     }, 'main');
   }
   if (message.type === 'scene_task_failed') {
@@ -110,7 +110,7 @@ assert.equal(stage, 'done', JSON.stringify({ stage, messages, diagnostics: clien
 assert.deepEqual(problems, []);
 assert.equal(await readFile(`.RADE/runs/${ready.session_id}/files/${sourcePath}`, 'utf8'), jsonText);
 assert.equal(result.code, 0);
-assert.deepEqual(JSON.parse(await readFile('output/rethink/scene1_1.json', 'utf8')), { allocation: [1, 0, 1] });
+assert.deepEqual(JSON.parse(await readFile('output/rethink/scene1_0_3_2.json', 'utf8')), { results: [2, 1, 2] });
 assert.equal(messages.filter(message => message.type === 'model_completed').length, 2);
 assert.ok(messages.some(message => message.type === 'assistant_delta' && message.text === '完成🙂'));
 assert.ok(messages.some(message => message.type === 'tool_result' && message.name === 'shell' && message.ok));

@@ -21,7 +21,12 @@ def contest(tmp_path):
             pass
 
         def do_POST(self):
-            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            request["outputs_present"] = sorted(
+                str(path.relative_to(tmp_path / "output")).replace("\\", "/")
+                for path in (tmp_path / "output").rglob("*.json")
+            )
+            requests.append(request)
             chunks = [
                 {"id": "chat", "object": "chat.completion.chunk", "created": 1,
                  "model": "contest-test-model", "choices": [
@@ -62,7 +67,8 @@ def contest(tmp_path):
     def run(*args):
         return subprocess.run(
             [sys.executable, "-m", "interfaces.contest", "--config-directory", str(config_directory), *args],
-            cwd=tmp_path, env={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "CONTEST_TEST_KEY": "test-key"},
+            cwd=tmp_path, env={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "CONTEST_TEST_KEY": "test-key",
+                               "DATA_ROOT": str(inputs), "OUTPUT_DIR": str(tmp_path / "output")},
             capture_output=True, text=True, encoding="utf-8", timeout=90,
         )
 
@@ -76,34 +82,36 @@ def contest(tmp_path):
 
 def test_default_batch_exports_both_modes_and_preserves_names(contest):
     root, inputs, requests, run = contest
-    for name in ("scene1_1.json", "scene2_5.json"):
+    for name in ("scene1_0_2_2.json", "scene2_4_2_2.json"):
         (inputs / name).write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
-    (inputs / "scene1_0_50_20.json").write_text("{}", encoding="utf-8")
-    result = run()
+    (inputs / "scene1_5_2_2.json").write_text("{}", encoding="utf-8")
+    result = run("--task", "all", "--test")
     assert result.returncode == 0, result.stderr
     tasks = [json.loads(line) for line in result.stdout.splitlines()]
     assert [(task["filename"], task["mode"]) for task in tasks] == [
-        (name, mode) for name in ("scene1_1.json", "scene2_5.json") for mode in ("norethink", "rethink")]
+        (name, mode) for name in ("scene1_0_2_2.json", "scene2_4_2_2.json") for mode in ("norethink", "rethink")]
     assert len(requests) == 2
+    assert requests[0]["outputs_present"] == ["norethink/scene1_0_2_2.json"]
+    assert "rethink/scene1_0_2_2.json" in requests[1]["outputs_present"]
     assert all(request["model"] == "contest-test-model" for request in requests)
     assert len({task["task_id"] for task in tasks}) == 4
     for task in tasks:
         assert task["status"] == "completed"
         assert task["expected_value"] == 17
         path = root / "output" / task["mode"] / task["filename"]
-        assert json.loads(path.read_text(encoding="utf-8")) == {"allocation": [1, 0]}
+        assert json.loads(path.read_text(encoding="utf-8")) == {"results": [2, 1]}
 
 
 def test_batch_reports_failures_and_continues_with_remaining_scenes(contest):
     root, inputs, requests, run = contest
-    (inputs / "scene1_1.json").write_text('{"P":[[0.8]],"v":[10,10]}', encoding="utf-8")
-    (inputs / "scene1_2.json").write_text('{"P":[[0.8]],"v":[10]}', encoding="utf-8")
+    (inputs / "scene1_0_2_2.json").write_text('{"P":[[0.8]],"v":[10,10]}', encoding="utf-8")
+    (inputs / "scene1_1_1_1.json").write_text('{"P":[[0.8]],"v":[10]}', encoding="utf-8")
     result = run("--mode", "norethink")
     assert result.returncode == 1, result.stderr
     tasks = [json.loads(line) for line in result.stdout.splitlines()]
     assert [task["status"] for task in tasks] == ["failed", "completed"]
-    assert not (root / "output/norethink/scene1_1.json").exists()
-    assert (root / "output/norethink/scene1_2.json").exists()
+    assert not (root / "output/norethink/scene1_0_2_2.json").exists()
+    assert (root / "output/norethink/scene1_1_1_1.json").exists()
     assert requests == []
 
 
@@ -111,5 +119,18 @@ def test_empty_input_is_an_error(contest):
     _, _, requests, run = contest
     result = run()
     assert result.returncode == 1
-    assert "No scene<S>_<I>.json inputs" in result.stderr
+    assert "No scene<S>_<I>_<N>_<M>.json inputs" in result.stderr
+    assert requests == []
+
+
+def test_out_dir_overrides_environment_and_all_workers_are_assigned(contest):
+    root, inputs, requests, run = contest
+    (inputs / "scene1_0_3_2.json").write_text('{"P":[[0,0],[0,0],[0,0]],"v":[10,10]}', encoding="utf-8")
+    output = root / "custom results"
+    result = run("--task", "all", "--test", "--mode", "norethink", "--out-dir", str(output))
+    assert result.returncode == 0, result.stderr
+    path = output / "norethink/scene1_0_3_2.json"
+    numbers = json.loads(path.read_text(encoding="utf-8"))["results"]
+    assert len(numbers) == 3 and all(type(number) is int and 1 <= number <= 2 for number in numbers)
+    assert not (root / "output").exists()
     assert requests == []

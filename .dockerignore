@@ -4,6 +4,7 @@
 !pyproject.toml
 !uv.lock
 !LICENSE
+!run.sh
 !agent_core/
 !agent_core/**
 !agent_runtime/

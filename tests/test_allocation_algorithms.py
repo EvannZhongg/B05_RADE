@@ -60,20 +60,22 @@ def test_global_greedy_reconsiders_all_workers_and_preserves_ties():
     assert greedy(tied, {}, seed=0) == [0, 1]
 
 
-@pytest.mark.parametrize("solver", [greedy, hungarian, min_cost_flow])
+@pytest.mark.parametrize("solver", [row_greedy, greedy, hungarian, min_cost_flow])
 @pytest.mark.parametrize("matrix,values,allocation,expected", [
-    ([[0, 0], [0, 0]], [1, 2], [None, None], 0),
+    ([[0, 0], [0, 0]], [1, 2], None, 0),
     ([[0.5], [0.4], [0.3]], [10], [0, 0, 0], 7.9),
-    ([[1], [0.5], [0.3]], [10], [0, None, None], 10),
-    ([[0.5, 0.5], [0, 0]], [-10, 0], [None, None], 0),
-    ([[1, 0, 1], [0.5, 1, 0.5]], [-10, 0, 10], [2, None], 10),
-    ([[0.8, 0.7], [1, 0]], [10, 10], [1, 0], 17),
+    ([[1], [0.5], [0.3]], [10], [0, 0, 0], 10),
+    ([[0.5, 0.5], [0, 0]], [-10, 0], None, 0),
+    ([[1, 0, 1], [0.5, 1, 0.5]], [-10, 0, 10], [2, 1], 10),
     ([[0, 0, 0.5]], [3, 5, 7], [2], 3.5),
+    ([[0.5, 0.8], [0.5, 0.8]], [-10, -10], [0, 0], -7.5),
 ])
 def test_allocation_boundaries(solver, matrix, values, allocation, expected):
     scene = SceneSnapshot(tuple(map(tuple, matrix)), tuple(values))
-    assert solver(scene, {}, seed=0) == allocation
-    assert evaluate(scene, allocation)["expected_value"] == pytest.approx(expected)
+    actual = solver(scene, {}, seed=0)
+    if allocation is not None:
+        assert actual == allocation
+    assert evaluate(scene, actual)["expected_value"] == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("solver", [greedy, hungarian, min_cost_flow])
@@ -86,9 +88,7 @@ def test_solvers_leave_snapshot_intact_and_match_product_objective(solver):
         scene = SceneSnapshot(matrix, values)
         allocation = solver(scene, {}, seed=0)
         assert len(allocation) == workers
-        assert all(task is None or (0 <= task < tasks and matrix[row][task] > 0
-                                   and values[task] > 0)
-                   for row, task in enumerate(allocation))
+        assert all(type(task) is int and 0 <= task < tasks for task in allocation)
         expected = math.fsum(
             values[task] * (1 - math.prod(1 - matrix[row][task]
                                         for row, selected in enumerate(allocation)

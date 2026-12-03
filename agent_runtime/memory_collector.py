@@ -9,6 +9,7 @@ from agent_core.session import JournalEvent, Session
 from agent_core.workspace import Workspace
 from rade_tasks.evaluation import evaluate
 from rade_tasks.knowledge import scene_scope
+from rade_tasks.results import SceneResult
 from rade_tasks.memory.collector import archive_scene_run, make_document, resolve_task_snapshot
 from rade_tasks.memory.database import encode_json as _json
 
@@ -85,9 +86,10 @@ def _outcome_documents(task_id: str, task: dict[str, object], digest: str | None
             raise ValueError("final result needs a completed experiment from this scene task")
         summary = selected[-1]
         allocation = json.loads(_allocation_bytes(files, summary))
-        if json.loads(content) != allocation:
-            raise ValueError("final result does not match this task's selected experiment")
         value = evaluate(scene.state.snapshot, allocation["allocation"])["expected_value"]
+        result = SceneResult(str(task["experiment_id"]), allocation["allocation"], float(value))
+        if _json(json.loads(content)) != _json(result.to_dict()):
+            raise ValueError("final result does not match this task's selected experiment")
         metrics = summary.get("metrics")
         if value != task.get("expected_value") or not isinstance(metrics, dict) or value != metrics.get("expected_value"):
             raise ValueError("final result expected value does not match the original scene")

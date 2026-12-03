@@ -111,7 +111,7 @@ class PluginInteropTest(BridgeTestCase):
         ])
         (self.root / "sample.py").write_text("print('hello')\n", encoding="utf-8")
         bridge, stdout = self.open()
-        bridge.run_scene_task({"turn_id": "review", "scene_input": "scene1_1.json"})
+        bridge.run_scene_task({"turn_id": "review", "scene_input": "scene1_0_2_2.json"})
         messages = emitted(stdout)
         completed = [message for message in messages if message["type"] == "scene_task_completed"]
         self.assertEqual(len(completed), 1, messages)
@@ -138,7 +138,7 @@ class PluginInteropTest(BridgeTestCase):
         self.write_mcp(other=other)
         self.main = MockProvider(["done", "reviewed", "reviewed without MCP"])
         bridge, stdout = self.open()
-        bridge.run_scene_task({"turn_id": "instructions", "scene_input": "scene1_1.json"})
+        bridge.run_scene_task({"turn_id": "instructions", "scene_input": "scene1_0_2_2.json"})
         self.assertTrue(any(message["type"] == "scene_task_completed" for message in emitted(stdout)))
         plane = bridge.host.planes.current
         result = plane.agent._tools.execute(ToolCall(

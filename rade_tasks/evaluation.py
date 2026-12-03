@@ -26,13 +26,13 @@ def evaluate(
         elif worker >= len(scene.P):
             errors.append({"code": "unexpected_assignment", "worker_index": worker,
                            "message": f"No processing unit exists at row {worker}"})
-        elif allocation[worker] is not None and (
+        elif (
             type(allocation[worker]) is not int or not 0 <= allocation[worker] < len(scene.v)
         ):
             errors.append({
                 "code": "invalid_task_index", "worker_index": worker,
                 "received": repr(allocation[worker]),
-                "message": f"Processing unit {worker} must have a task index in [0, {len(scene.v)}) or null",
+                "message": f"Processing unit {worker} must have a task index in [0, {len(scene.v)})",
             })
     if errors:
         raise AllocationValidationError(errors)
@@ -41,8 +41,6 @@ def evaluate(
     assigned_workers = 0
     task_workers = [0] * len(scene.v)
     for worker, task in enumerate(allocation):
-        if task is None:
-            continue
         # Accumulate 1 - product(1 - p) without subtracting nearly equal values.
         success = success_probabilities[task]
         success_probabilities[task] += (1 - success) * scene.P[worker][task]

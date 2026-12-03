@@ -51,7 +51,7 @@ describe("Scene composer", () => {
     vi.stubGlobal("fetch", vi.fn(async (path: string) => ({
       ok: true,
       json: async () => path === "/api/input-scenes"
-        ? ["scene1_1.json", "scene2_1.json"]
+        ? ["scene1_0_2_2.json", "scene2_0_2_2.json"]
         : { text: '{"P":[[0.5]],"v":[1]}', truncated: false },
     })));
     sent.length = 0;
@@ -85,12 +85,12 @@ describe("Scene composer", () => {
 
   it("restores experience failure separately from a delivered result", async () => {
     await receive({ ...snapshot, scene_task: {
-      task_id: "task", filename: "scene1_1.json", mode: "rethink", status: "completed",
-      elapsed_seconds: 12, solving_elapsed_seconds: 10, output_path: "output/rethink/scene1_1.json",
+      task_id: "task", filename: "scene1_0_2_2.json", mode: "rethink", status: "completed",
+      elapsed_seconds: 12, solving_elapsed_seconds: 10, output_path: "output/rethink/scene1_0_2_2.json",
       expected_value: 17, experiment_id: "best", baseline_experiment_id: "base", baseline_expected_value: 10,
       experience: { status: "failed", memory_ids: [], elapsed_seconds: 2, error: "invalid response" },
     } });
-    expect(container.textContent).toContain("output/rethink/scene1_1.json");
+    expect(container.textContent).toContain("output/rethink/scene1_0_2_2.json");
     expect(container.textContent).toContain("经验提取：失败");
     expect(container.textContent).toContain("invalid response");
     expect(container.textContent).toContain("求解 10.0 秒");
@@ -98,19 +98,19 @@ describe("Scene composer", () => {
 
   it.each([true, false])("restores a timed out task with exported result: %s", async (exported) => {
     await receive({ ...snapshot, scene_task: {
-      task_id: "task", filename: "scene1_1.json", mode: "rethink", status: "timed_out",
+      task_id: "task", filename: "scene1_0_2_2.json", mode: "rethink", status: "timed_out",
       elapsed_seconds: 5, error: { type: "TimeoutError", message: "Scene budget expired", details: {} },
       ...(exported ? {
-        output_path: "output/rethink/scene1_1.json", expected_value: 8, experiment_id: "candidate",
+        output_path: "output/rethink/scene1_0_2_2.json", expected_value: 8, experiment_id: "candidate",
         baseline_experiment_id: "baseline", baseline_expected_value: 7.5,
       } : {}),
     } });
-    expect(container.textContent?.includes("output/rethink/scene1_1.json")).toBe(exported);
+    expect(container.textContent?.includes("output/rethink/scene1_0_2_2.json")).toBe(exported);
     expect(container.textContent?.includes("期望值 8.0000000")).toBe(exported);
   });
 
   it("previews a listed scene and keeps the selection during runtime refresh", async () => {
-    await select("scene1_1.json");
+    await select("scene1_0_2_2.json");
     expect(container.querySelector('input[type="file"]')).toBeNull();
     expect(container.querySelector("pre")?.textContent).toBe('{"P":[[0.5]],"v":[1]}');
     await act(async () => refresh().click());
@@ -121,14 +121,14 @@ describe("Scene composer", () => {
     await act(async () => run().click());
     expect(sent.at(-1)).toEqual({
       type: "scene_task_start", turn_id: "turn-1",
-      scene_input: "scene1_1.json", mode: "rethink",
+      scene_input: "scene1_0_2_2.json", mode: "rethink",
     });
   });
 
   it("requires a selection and only submits it while idle", async () => {
     expect(run().disabled).toBe(true);
     await receive({ ...snapshot, phase: "running", turn_id: "active" });
-    await select("scene2_1.json");
+    await select("scene2_0_2_2.json");
     expect(run().disabled).toBe(true);
     await act(async () => run().click());
     expect(sent).toEqual([]);
@@ -139,7 +139,7 @@ describe("Scene composer", () => {
     await act(async () => run().click());
     expect(sent).toEqual([{
       type: "scene_task_start", turn_id: "turn-1",
-      scene_input: "scene2_1.json", mode: "norethink",
+      scene_input: "scene2_0_2_2.json", mode: "norethink",
     }]);
   });
 });

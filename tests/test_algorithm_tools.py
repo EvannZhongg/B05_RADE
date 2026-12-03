@@ -15,9 +15,9 @@ def context(tmp_path):
     files = tmp_path / "files"
     files.mkdir()
     workspace = Workspace(files)
-    (tmp_path / "scene1_1.json").write_text('{"P":[[1]],"v":[10]}', encoding="utf-8")
+    (tmp_path / "scene1_0_1_1.json").write_text('{"P":[[1]],"v":[10]}', encoding="utf-8")
     return SceneToolContext(workspace=workspace, session=Session("run"),
-                            scene=prepare_scene_input(tmp_path, "scene1_1.json", workspace),
+                            scene=prepare_scene_input(tmp_path, "scene1_0_1_1.json", workspace),
                             experiments=object())
 
 

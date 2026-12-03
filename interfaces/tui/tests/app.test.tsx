@@ -29,7 +29,7 @@ vi.mock('@rade/client', () => ({
       sent.push(message);
       sentChannels.push(channelId);
       if (message.type === 'list_input_scenes') {
-        setTimeout(() => emit({ type: 'input_scenes_listed', filenames: [sceneFilename, 'scene2_1.json'] }, channelId), 10);
+        setTimeout(() => emit({ type: 'input_scenes_listed', filenames: [sceneFilename, 'scene2_0_2_2.json'] }, channelId), 10);
       }
       if (autoReady && message.type === 'session_snapshot') {
         setTimeout(() => {
@@ -74,7 +74,7 @@ vi.mock('@rade/client', () => ({
   },
 }));
 
-const sceneFilename = 'scene1_1.json';
+const sceneFilename = 'scene1_0_2_2.json';
 
 const { App } = await import('../src/app.js');
 
@@ -273,7 +273,7 @@ describe('App', () => {
   it('ignores a local path and submits only the scene selected from /input', async () => {
     const { stdin, lastFrame } = renderApp();
     await waitForReady(lastFrame);
-    await typeDraft(stdin, lastFrame, 'outside/scene1_1.json');
+    await typeDraft(stdin, lastFrame, 'outside/scene1_0_2_2.json');
     stdin.write('\r');
     await wait(30);
     expect(turns()).toHaveLength(0);
@@ -283,9 +283,9 @@ describe('App', () => {
     stdin.write('\r');
     await waitFor(() => expect(lastFrame()).toContain('❯ ' + sceneFilename));
     stdin.write('\u001b[B');
-    await waitFor(() => expect(lastFrame()).toContain('❯ scene2_1.json'));
+    await waitFor(() => expect(lastFrame()).toContain('❯ scene2_0_2_2.json'));
     stdin.write('\r');
-    await waitFor(() => expect(turns()[0]).toMatchObject({ scene_input: 'scene2_1.json', mode: 'norethink' }));
+    await waitFor(() => expect(turns()[0]).toMatchObject({ scene_input: 'scene2_0_2_2.json', mode: 'norethink' }));
   });
 
   it('keeps an opening draft without submitting before runtime synchronization', async () => {
@@ -534,7 +534,7 @@ describe('App', () => {
     expect(turns()[0].scene_input).toBe(sceneFilename);
 
     emit(snapshot);
-    emit({ type: 'scene_task_completed', turn_id: turns()[0].turn_id, task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_1.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
+    emit({ type: 'scene_task_completed', turn_id: turns()[0].turn_id, task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_0_2_2.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
     await waitForReady(lastFrame);
     await typeDraft(stdin, lastFrame, '/sessions');
     stdin.write('\r');
@@ -601,7 +601,7 @@ describe('App', () => {
       expect(turns().at(-1).scene_input).toBe(sceneFilename);
       expect(sentChannels[sent.lastIndexOf(turns().at(-1))]).toBe('session-1');
       emit(snapshot);
-      emit({ type: 'scene_task_completed', turn_id: turns().at(-1).turn_id, task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_1.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
+      emit({ type: 'scene_task_completed', turn_id: turns().at(-1).turn_id, task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_0_2_2.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
       await waitForReady(lastFrame);
     }
     expect(sent.filter((m) => m.type === 'load_session')).toHaveLength(1);
@@ -794,7 +794,7 @@ describe('App', () => {
       jobs: [],
       plan: null,
     });
-    emit({ type: 'scene_task_completed', turn_id: 't1', task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_1.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
+    emit({ type: 'scene_task_completed', turn_id: 't1', task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_0_2_2.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
 
     await waitFor(() => {
       expect(lastFrame()).toContain('completed answer');

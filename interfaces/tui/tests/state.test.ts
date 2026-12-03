@@ -289,7 +289,7 @@ describe('reducer', () => {
     });
     state = reducer(state, {
       type: 'message',
-      message: { type: 'scene_task_completed', turn_id: 't1', task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_1.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null },
+      message: { type: 'scene_task_completed', turn_id: 't1', task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_0_2_2.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null },
     });
     expect(state.entries.at(-1)).toMatchObject({ kind: 'reasoning', settled: true });
 
@@ -461,7 +461,7 @@ describe('reducer', () => {
     });
     state = reducer(state, {
       type: 'message',
-      message: { type: 'scene_task_cancelled', turn_id: 't1', task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'cancelled', elapsed_seconds: 1 } },
+      message: { type: 'scene_task_cancelled', turn_id: 't1', task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'cancelled', elapsed_seconds: 1 } },
     });
     expect(state.status).toBe('idle');
     expect(state.entries.at(-1)).toMatchObject({ text: 'Cancelled.' });
@@ -480,8 +480,8 @@ describe('reducer', () => {
         type: 'scene_task_timed_out',
         turn_id: 't1',
         task: {
-          task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'timed_out',
-          elapsed_seconds: 5, output_path: 'output/rethink/scene1_1.json', expected_value: 8,
+          task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'timed_out',
+          elapsed_seconds: 5, output_path: 'output/rethink/scene1_0_2_2.json', expected_value: 8,
           experiment_id: 'candidate', baseline_experiment_id: 'baseline', baseline_expected_value: 7.5,
           error: { type: 'TimeoutError', message: 'expired', details: {} },
         },
@@ -489,7 +489,7 @@ describe('reducer', () => {
       },
     });
     expect(state.sceneTask).toMatchObject({
-      status: 'timed_out', output_path: 'output/rethink/scene1_1.json', expected_value: 8,
+      status: 'timed_out', output_path: 'output/rethink/scene1_0_2_2.json', expected_value: 8,
     });
     expect(state.turnId).toBeNull();
     expect(state.entries.at(-1)).toMatchObject({ level: 'error' });
@@ -506,7 +506,7 @@ describe('reducer', () => {
       type: 'message',
       message: {
         type: 'scene_task_failed',
-        turn_id: 't1', task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'failed', elapsed_seconds: 1, error: { type: 'TestError', message: 'failed', details: {} } },
+        turn_id: 't1', task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'failed', elapsed_seconds: 1, error: { type: 'TestError', message: 'failed', details: {} } },
         error: { type: 'ValueError', message: 'boom', details: {} },
       },
     });
@@ -525,7 +525,7 @@ describe('reducer', () => {
       type: 'message',
       message: {
         type: 'scene_task_failed',
-        turn_id: 't1', task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'failed', elapsed_seconds: 1, error: { type: 'TestError', message: 'failed', details: {} } },
+        turn_id: 't1', task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'failed', elapsed_seconds: 1, error: { type: 'TestError', message: 'failed', details: {} } },
         error: { type: 'RuntimeError', message: 'startup failed', details: {} },
       },
     });

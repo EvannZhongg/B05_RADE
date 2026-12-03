@@ -1,8 +1,8 @@
 # 赛题部署与规范核对
 
-RADE 的场景输入解析、两种反思模式和分目录导出已覆盖仓库赛题说明中的运行接口。本次补齐无交互批处理入口、标准模型配置字段和 Dockerfile。最终输出字段、索引规则仍须按主办方后续提交模板核对，不能仅凭生成了 JSON 文件认定已通过官方验收。
+RADE 使用官方文件名读取场景，通过 Bridge 逐场景执行两种反思模式，并立即导出一基任务编号的 `results`。评测入口为 `bash run.sh --task all --test --out-dir /output`。
 
-依据：[赛题说明](反思式决策赛题信息/反思式决策赛题信息.md)第二至五节，以及同目录的十个自测 JSON。
+依据：[赛题说明](反思式决策赛题信息/反思式决策赛题信息.md)第二至五节、同目录的十个自测 JSON，以及官方输出格式和运行入口补充约定。文件名、索引与入口以补充约定为准。
 
 ## 架构与执行链路
 
@@ -28,17 +28,17 @@ agent_runtime.RuntimeHost
 
 ## 输入输出与配置核对
 
-| 项目 | 修改前 | 当前状态 |
-| --- | --- | --- |
-| Linux 与 Docker 交付 | 无 Dockerfile | 提供基于 Debian Bookworm 的 Python 3.13.12 镜像定义，版本由 `uv.lock` 锁定 |
-| `/input/scene<S>_<I>.json` | 按启动工作目录读取 `input/`，仅有交互入口 | 镜像工作目录为 `/`，批处理通过 Bridge 列举正式文件名；S 为 1–2，I 为 1–5 |
-| 场景矩阵方向 | 原始 `P` 行为处理单元，列为任务，`v` 与列对齐 | 符合资料公式与自测数据；不按文件名硬编码矩阵大小 |
-| 两种反思结果 | 支持单次选择模式，需人工逐次运行 | 默认逐文件运行 `norethink`、`rethink`，每次使用独立 Session，共享知识库 |
-| 输出目录与名称 | 已写入 `output/<mode>/<输入文件名>` | 容器内对应 `/output/norethink/`、`/output/rethink/`，同名 JSON |
-| 输出 JSON 字段 | `{"allocation": [...]}`，任务索引从 0 开始，未分配为 `null` | 仓库资料未定义官方字段与索引规范，须与提交模板核对 |
-| 模型核心参数 | 使用 `key`、`url`、`model` | 配置文件直接使用 `api_key`、`base_url`、`model`，无旧字段兼容读取或迁移 |
-| 运行与请求配置 | 已有场景预算、请求超时、生成上限等参数 | 沿用 `agent_config.json`；赛题允许自行配置算法参数，无须新增配置层 |
-| 结果校验与评分 | 已有领域校验和独立评分 | 与赛题期望处理价值公式一致；官方额外分配约束仍须以提交模板为准 |
+| 官方要求 | 实现 |
+| --- | --- |
+| Linux 与 Docker | Python 3.13.12、Debian Bookworm，依赖由 `uv.lock` 锁定 |
+| `scene<S>_<I>_<N>_<M>.json` | S 为 1–2，I 为 0–4，N 为处理单元数、M 为任务数；运行前核对矩阵维度 |
+| 输入目录 | `DATA_ROOT` 环境变量，默认 `/input` |
+| 逐场景写出 | 每个模式完成时由 Runtime 原子写出当前结果，再执行下一项 |
+| 输出目录与名称 | `<输出目录>/norethink/<输入文件名>`、`<输出目录>/rethink/<输入文件名>` |
+| 输出 JSON | 仅包含 `results` 数组，长度为 N，每项为 1..M 的整数，不接受未分配、`null`、0 或缺项 |
+| 固定入口 | `bash run.sh --task all --test --out-dir /output`；镜像默认运行此脚本 |
+| 模型核心参数 | `agent_runtime/defaults/provider_config.json` 中配置 `api_key`、`base_url`、`model` |
+| 分配校验与评分 | 校验全部处理单元均有合法任务，并以原始 P、v 重新计算期望处理价值 |
 
 输入内容示例：
 
@@ -46,7 +46,7 @@ agent_runtime.RuntimeHost
 {"P": [[0.8, 0.7], [1.0, 0.0]], "v": [10, 10]}
 ```
 
-这里有两个处理单元、两个任务。内部输出 `{"allocation": [1, 0]}` 表示原始第 0 行单元分配给第 1 列任务，第 1 行单元分配给第 0 列任务，期望价值为 17。校验要求分配数组长度等于 `P` 行数，每项只能是合法任务索引或 `null`；多个单元可以分配给同一任务。期望价值按下式重新计算：
+这里有两个处理单元、两个任务，可命名为 `scene1_0_2_2.json`。官方输出 `{"results": [2, 1]}` 表示第一个处理单元分配给第二个任务，第二个处理单元分配给第一个任务，期望价值为 17。所有处理单元必须分配任务，包括整行成功率为零的单元；多个单元可以分配给同一任务。内部求解与实验产物使用零基 `allocation`，只有最终提交转换为一基 `results`。期望价值按下式重新计算：
 
 ```text
 sum_j v[j] * (1 - product_{i assigned to j}(1 - P[i][j]))
@@ -68,22 +68,7 @@ sum_j v[j] * (1 - product_{i assigned to j}(1 - P[i][j]))
 
 ## 准备自测输入
 
-正式场景使用主办方提供的文件名，直接放入输入目录。仓库自测资料的编号为 0–4，且带有维度后缀，不能直接挂载为正式 `/input`。以下命令在仓库根目录执行，仅将内容复制到新目录并按 0→1、…、4→5 重命名，不修改原始资料：
-
-```python
-from pathlib import Path
-import re
-import shutil
-
-source = Path("docs/反思式决策赛题信息/赛题自测场景")
-target = Path("build/contest/input")
-target.mkdir(parents=True, exist_ok=True)
-for path in sorted(source.glob("*.json")):
-    match = re.fullmatch(r"scene([12])_([0-4])_\d+_\d+\.json", path.name)
-    if match:
-        scale, index = match.groups()
-        shutil.copyfile(path, target / f"scene{scale}_{int(index) + 1}.json")
-```
+正式场景按原始文件名放入输入目录。仓库自测文件已符合官方命名，无须重命名；可以直接将 `docs/反思式决策赛题信息/赛题自测场景` 挂载至 `/input`，或将十个 JSON 原样复制到自测输入目录。
 
 ## 构建与运行
 
@@ -96,7 +81,7 @@ docker run --rm --init \
   --mount type=bind,src="$(pwd)/contest-output",dst=/output \
   --mount type=bind,src="$(pwd)/.RADE",dst=/.RADE \
   -e DASHSCOPE_API_KEY \
-  rade-contest:1.0
+  rade-contest:1.0 --task all --test --out-dir /output
 ```
 
 在宿主环境中设置默认 Provider 引用的 `DASHSCOPE_API_KEY`，或改用 `.RADE/.env`；切换 Provider 后传入其对应环境变量。不要将真实密钥写入 Dockerfile。镜像构建上下文通过 `.dockerignore` 仅包含所需源码与依赖定义，排除本地配置、密钥、自测答案、运行目录、前端构建产物和 Node 依赖。赛题批处理不需要 Node、GUI HTTP 服务或 GPU。
@@ -105,16 +90,16 @@ docker run --rm --init \
 
 构建需要访问镜像仓库、Python 包源和 tiktoken 的公开词表下载地址。镜像在构建时缓存 `cl100k_base`、`o200k_base`，供 LiteLLM 的 Qwen 等模型 token 估算使用，运行时不必再次下载这两个词表。
 
-默认处理所有匹配正式命名的输入文件，按文件名排序，每个文件依次执行两种模式。可以在镜像名后添加 `--mode norethink` 或 `--mode rethink` 单独运行一种模式。只运行一种模式不构成完整提交。输入目录无匹配文件时退出码为 1；场景失败或超时时继续处理其余场景，最终退出码为 1；全部任务完成时为 0。标准输出每行一个结构化任务结果，错误诊断在标准错误中。成功判定依据本次任务终态，不扫描旧输出作为成功依据。
+`--task` 默认且仅支持 `all`，处理所有匹配正式命名的输入文件；`--test` 按官方模板仅接收，不改变执行流程。输入按文件名排序，每个文件依次执行两种模式；当前结果立即写出，不等待整批计算完成。可以在镜像名后添加 `--mode norethink` 或 `--mode rethink` 单独运行一种模式。只运行一种模式不构成完整提交。输入目录无匹配文件时退出码为 1；场景失败或超时时继续处理其余场景，最终退出码为 1；全部任务完成时为 0。标准输出每行一个结构化任务结果，错误诊断在标准错误中。成功判定依据本次任务终态，不扫描旧输出作为成功依据。
 
 本地安装项目后也可执行：
 
 ```bash
-RADE-contest
-# 等价于 python -m interfaces.contest，默认配置目录为 ./.RADE
+bash run.sh --task all --test --out-dir /output
+# 等价于 python -m interfaces.contest --task all --test --out-dir /output
 ```
 
-本地入口相对于当前目录读取 `input/`、写入 `output/`；容器将当前目录固定为 `/`，对应赛题绝对路径。
+输入取 `DATA_ROOT`，默认 `/input`。输出优先取 `--out-dir`，其次取 `OUTPUT_DIR`，默认 `/output`。本地自测可设置 `DATA_ROOT` 为输入目录，并通过 `--out-dir` 指向本地输出目录；配置目录仍默认为当前目录下的 `.RADE/`。相对目录在启动时解析为绝对路径，再作为 Bridge 进程参数传入 Runtime。
 
 构建验证后按团队编号与版本号导出：
 
@@ -125,9 +110,8 @@ docker load -i team_number_image_1.0.tar
 
 将 `team_number` 替换为正式团队编号。代码、Dockerfile 和本运行说明应一起提交。
 
-## 尚需官方模板与实际评测确认的事项
+## 正式评测需确认的事项
 
-1. **输出协议**：官方结果字段名、单元与任务的索引基准、未分配表示、额外分配约束，以及是否必须输出耗时和分数。当前 `allocation` 是仓库内部协议，资料没有足够信息证明它就是官方协议。
-2. **指定模型与网络**：内置 Provider 列表不代表主办方指定模型清单。正式提交需在默认配置中选择允许的模型和服务参数，并确认容器至模型 API 的连通性。
-3. **反思与知识成果**：代码已有基线、实验比较、结构化反思、证据校验、增量知识版本、冲突过滤和跨场景检索。SQLite 中的假设与实验比较记录不能直接等同于赛题所述的完整因果知识图谱或概率图模型；相关方案与专家评分要求仍需技术报告和实测支撑。
-4. **评分与交付齐备性**：当前分数复算不等于官方评测。`P_set`、基线惩罚参数、时间排名及其它场景数据需由评测方提供；自行设计场景、场景报告、技术报告和答辩材料也不由镜像替代。
+1. **指定模型与网络**：内置 Provider 列表不代表主办方指定模型清单。正式提交需在默认配置中选择允许的模型和服务参数，并确认容器至模型 API 的连通性。
+2. **反思与知识成果**：代码已有基线、实验比较、结构化反思、证据校验、增量知识版本、冲突过滤和跨场景检索。SQLite 中的假设与实验比较记录不能直接等同于赛题所述的完整因果知识图谱或概率图模型；相关方案与专家评分要求仍需技术报告和实测支撑。
+3. **评分与交付齐备性**：当前分数复算不等于官方评测。`P_set`、基线惩罚参数、时间排名及其它场景数据需由评测方提供；自行设计场景、场景报告、技术报告和答辩材料也不由镜像替代。

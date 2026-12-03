@@ -242,7 +242,7 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 
 ## 算法实验
 
-`rade_tasks/algorithms/registry.py` 的 `StrategyRegistry.register` 是统一注册接口，校验策略的参数 JSON Schema、配置参数、种子及超时，不加载或执行求解代码。内置策略声明集中在 `rade_tasks/algorithms/builtin.py`，实现在 `implementations/`。Runtime 的 `strategies.py` 把这些声明与当前 run 的动态注册装配到同一个注册表，不使用进程级可变注册对象。每种策略声明版本、参数 Schema 和 `module:function` 或绝对 Python 文件路径加 `:function` 的入口。每个配置声明参数值、随机种子和独立进程的超时秒数。入口实现 `algorithms/base.py` 中的 `Solver`，接收不可变的 `SceneSnapshot`，按原始 `P` 的行顺序返回分配，每行填原始任务列的零基索引或 `None`。外部程序可以由遵循同一签名的 Python 适配器接入。
+`rade_tasks/algorithms/registry.py` 的 `StrategyRegistry.register` 是统一注册接口，校验策略的参数 JSON Schema、配置参数、种子及超时，不加载或执行求解代码。内置策略声明集中在 `rade_tasks/algorithms/builtin.py`，实现在 `implementations/`。Runtime 的 `strategies.py` 把这些声明与当前 run 的动态注册装配到同一个注册表，不使用进程级可变注册对象。每种策略声明版本、参数 Schema 和 `module:function` 或绝对 Python 文件路径加 `:function` 的入口。每个配置声明参数值、随机种子和独立进程的超时秒数。入口实现 `algorithms/base.py` 中的 `Solver`，接收不可变的 `SceneSnapshot`，按原始 `P` 的行顺序返回分配，每行必须填原始任务列的零基索引，不接受 `None` 或缺项。外部程序可以由遵循同一签名的 Python 适配器接入。
 
 默认基线使用 `multi_round_hungarian/default`：逐轮按当前边际收益执行最大权匹配，声明 30 秒求解上限。`hungarian_local_search` 从相同匹配解出发，执行单元改派、两单元任务交换和随机扰动重启，提供 `fast`（2 秒搜索预算、最多 4 次重启）与 `thorough`（30 秒搜索预算、最多 32 次重启）。随机种子控制重启，每次采纳前复算目标值，最终结果不低于匹配种子。策略、邻域和预算细节见 [算法说明](../rade_tasks/algorithms/README.md)。每个实验启动时，以配置声明的进程超时和任务剩余时间中的较小值限制求解进程，排队时间也消耗任务预算。
 
@@ -275,15 +275,14 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 ```python
 def solve(scene, parameters, *, seed):
     order = sorted(range(len(scene.P)), reverse=parameters["reverse_workers"])
-    allocation = [None] * len(scene.P)
+    allocation = [0] * len(scene.P)
     remaining = [1.0] * len(scene.v)
     for worker in order:
         gains = [value * scene.P[worker][task] * remaining[task]
                  for task, value in enumerate(scene.v)]
         task = max(range(len(gains)), key=gains.__getitem__)
-        if gains[task] > 0:
-            allocation[worker] = task
-            remaining[task] *= 1 - scene.P[worker][task]
+        allocation[worker] = task
+        remaining[task] *= 1 - scene.P[worker][task]
     return allocation
 ```
 

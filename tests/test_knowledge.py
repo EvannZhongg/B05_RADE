@@ -14,15 +14,15 @@ from rade_tasks.scene import SceneState
 def comparison(values: tuple[int, int], session: str, *, workers: int = 2, tasks: int = 2):
     text = json.dumps({
         "P": [[0.8, 0.7] + [0.5] * (tasks - 2), [1, 0] + [0.5] * (tasks - 2)]
-        + [[0.5] * tasks] * (workers - 2),
+        + [[0, 0] + [0.5] * (tasks - 2)] * (workers - 2),
         "v": [*values, *([0] * (tasks - 2))],
     })
     scene = SceneState(text)
-    source = ReflectionSource(session, f"{session}-task", "scene1_1.json", sha256(text.encode()).hexdigest(),
-                              "scenes/snapshot/scene1_1.json")
+    source = ReflectionSource(session, f"{session}-task", "scene1_0_2_2.json", sha256(text.encode()).hexdigest(),
+                              "scenes/snapshot/scene1_0_2_2.json")
     records = {}
     for config, allocation in (("default", [0, 0]), ("reverse", [1, 0])):
-        allocation.extend([None] * (workers - 2))
+        allocation.extend([min(2, tasks - 1)] * (workers - 2))
         record = ExperimentRecord(
             experiment_id=f"{session}-{config}", strategy_id="greedy", config_id=config, parameters={},
             version="1.0", seed=0, timeout_seconds=30, scene_digest=source.scene_digest,

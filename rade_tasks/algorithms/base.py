@@ -11,8 +11,8 @@ class Solver(Protocol):
 
     def __call__(
         self, scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
-    ) -> list[int | None]:
-        """Return one zero-based task index or None for each original row of P."""
+    ) -> list[int]:
+        """Return one zero-based task index for each original row of P."""
         ...
 
 

@@ -20,7 +20,7 @@ from .scene import SceneSnapshot
 class ExecutionResult:
     status: Literal["completed", "failed", "timed_out", "invalid"]
     elapsed_seconds: float
-    allocation: list[int | None] | None = None
+    allocation: list[int] | None = None
     metrics: dict[str, object] | None = None
     task_metrics: list[dict[str, object]] | None = None
     diagnostic: dict[str, object] | None = None

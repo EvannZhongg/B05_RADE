@@ -9,16 +9,15 @@ from .multi_round_hungarian import solve as hungarian
 
 
 def _descent(
-    scene: SceneSnapshot, allocation: list[int | None], deadline: float,
-) -> list[int | None]:
+    scene: SceneSnapshot, allocation: list[int], deadline: float,
+) -> list[int]:
     matrix, values = scene.P, scene.v
     members: list[set[int]] = [set() for _ in values]
     failure = [1.0] * len(values)
     # residual[i] is v[a] times the failure probability of a's workers except i.
     residual = [0.0] * len(matrix)
     for worker, task in enumerate(allocation):
-        if task is not None:
-            members[task].add(worker)
+        members[task].add(worker)
 
     def refresh(task: int) -> None:
         workers = sorted(members[task])
@@ -37,14 +36,11 @@ def _descent(
     current_value = float(evaluate(scene, allocation)["expected_value"])
     tolerance = 1e-12 * max(1.0, abs(current_value))
 
-    def accept(changes: dict[int, int | None]) -> bool:
+    def accept(changes: dict[int, int]) -> bool:
         nonlocal current_value
         candidate = allocation.copy()
         for worker, task in changes.items():
-            candidate[worker] = (
-                task if task is not None and values[task] > 0 and matrix[worker][task] > 0
-                else None
-            )
+            candidate[worker] = task
         # Independently verify the whole objective before adopting a delta-based move.
         candidate_value = float(evaluate(scene, candidate)["expected_value"])
         if candidate_value <= current_value + tolerance:
@@ -52,12 +48,10 @@ def _descent(
         affected = set()
         for worker in changes:
             old, new = allocation[worker], candidate[worker]
-            if old is not None:
-                members[old].remove(worker)
-                affected.add(old)
-            if new is not None:
-                members[new].add(worker)
-                affected.add(new)
+            members[old].remove(worker)
+            affected.add(old)
+            members[new].add(worker)
+            affected.add(new)
             allocation[worker] = new
             residual[worker] = 0.0
         for task in affected:
@@ -71,10 +65,10 @@ def _descent(
             if monotonic() >= deadline:
                 return allocation
             source = allocation[worker]
-            loss = residual[worker] * row[source] if source is not None else 0.0
+            loss = residual[worker] * row[source]
             best_gain, target = tolerance, source
             for task, probability in enumerate(row):
-                if task == source or values[task] <= 0:
+                if task == source:
                     continue
                 gain = values[task] * failure[task] * probability - loss
                 if gain > best_gain:
@@ -92,10 +86,8 @@ def _descent(
                 if target == source:
                     continue
                 gain = 0.0
-                if source is not None:
-                    gain += residual[first] * (matrix[second][source] - row[source])
-                if target is not None:
-                    gain += residual[second] * (row[target] - matrix[second][target])
+                gain += residual[first] * (matrix[second][source] - row[source])
+                gain += residual[second] * (row[target] - matrix[second][target])
                 if gain > best_gain:
                     best_gain, partner = gain, second
             if partner is not None:
@@ -107,17 +99,13 @@ def _descent(
 
 def solve(
     scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
-) -> list[int | None]:
+) -> list[int]:
     deadline = monotonic() + float(parameters["budget_seconds"])
     best = hungarian(scene, {}, seed=seed)
     best_value = float(evaluate(scene, best)["expected_value"])
     candidate = _descent(scene, best.copy(), deadline)
     rng = random.Random(seed)
-    eligible = [
-        [task for task, probability in enumerate(row) if probability > 0 and scene.v[task] > 0]
-        for row in scene.P
-    ]
-    active = [worker for worker, tasks in enumerate(eligible) if tasks]
+    active = list(range(len(scene.P)))
     for restart in range(int(parameters["restarts"]) + 1):
         value = float(evaluate(scene, candidate)["expected_value"])
         if value > best_value:
@@ -127,6 +115,6 @@ def solve(
         # A restart may regress; only its verified improvement can replace the incumbent.
         candidate = best.copy()
         for worker in rng.sample(active, min(len(active), max(2, len(active) // 20))):
-            candidate[worker] = rng.choice([None, *eligible[worker]])
+            candidate[worker] = rng.randrange(len(scene.v))
         candidate = _descent(scene, candidate, deadline)
     return best

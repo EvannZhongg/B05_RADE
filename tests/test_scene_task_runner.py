@@ -25,7 +25,7 @@ def scene_run(tmp_path, monkeypatch):
     config.write_text(json.dumps({"scene_task": {
         "budget_seconds": 5, "baseline_strategy_id": "marginal_greedy",
     }}), encoding="utf-8")
-    source = tmp_path / "scene1_1.json"
+    source = tmp_path / "scene1_0_2_2.json"
     source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
     (tmp_path / "files").mkdir()
     files = Workspace(tmp_path / "files")
@@ -101,10 +101,10 @@ def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, va
             return result
 
         monkeypatch.setattr("agent_runtime.scene_task_runner.select_result", select)
-    output = run.root / "output" / "rethink" / "scene1_1.json"
+    output = run.root / "output" / "rethink" / "scene1_0_2_2.json"
     if case == "export_failure":
         output.parent.mkdir(parents=True)
-        output.write_text('{"allocation":[null,null]}', encoding="utf-8")
+        output.write_text('{"results":[1,1]}', encoding="utf-8")
         monkeypatch.setattr("agent_runtime.scene_task_runner.atomic_write_bytes",
                             Mock(side_effect=OSError("disk full")))
     outcome = run.run()
@@ -124,13 +124,13 @@ def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, va
         assert task["baseline_expected_value"] == 10
         assert task["error"]["type"] == "TimeoutError"
         assert Path(task["output_path"]) == output
-        assert json.loads(output.read_text(encoding="utf-8")) == {"allocation": [1, 0] if value == 17 else [0, 0]}
+        assert json.loads(output.read_text(encoding="utf-8")) == {"results": [2, 1] if value == 17 else [1, 1]}
         assert task["experiment_id"] == (candidate_ids[0] if value == 17 else task["baseline_experiment_id"])
     else:
         assert "output_path" not in task and "expected_value" not in task
         if case == "export_failure":
             assert task["error"]["message"] == "disk full"
-            assert json.loads(output.read_text(encoding="utf-8")) == {"allocation": [None, None]}
+            assert json.loads(output.read_text(encoding="utf-8")) == {"results": [1, 1]}
         else:
             assert not output.exists()
 
@@ -149,7 +149,7 @@ def test_completed_baseline_is_exported_when_deadline_prevents_reflection(scene_
     assert outcome.task["status"] == "timed_out"
     assert outcome.task["expected_value"] == outcome.task["baseline_expected_value"] == 10
     assert outcome.task["experiment_id"] == outcome.task["baseline_experiment_id"]
-    assert json.loads(Path(outcome.task["output_path"]).read_text(encoding="utf-8")) == {"allocation": [0, 0]}
+    assert json.loads(Path(outcome.task["output_path"]).read_text(encoding="utf-8")) == {"results": [1, 1]}
     assert run.session.journal[-1].payload == outcome.task
     assert outcome.runtime_warnings == ()
     run.plane.agent.run.assert_not_called()
@@ -164,14 +164,14 @@ def test_deadline_without_any_valid_allocation_does_not_reuse_old_output(scene_r
         return ExecutionResult("timed_out", 5, diagnostic={"code": "solver_timeout", "message": "expired"})
 
     monkeypatch.setattr("agent_runtime.experiments.execute_strategy", timeout)
-    output = run.root / "output" / mode / "scene1_1.json"
+    output = run.root / "output" / mode / "scene1_0_2_2.json"
     output.parent.mkdir(parents=True)
-    output.write_text('{"allocation":[1,0]}', encoding="utf-8")
+    output.write_text('{"results":[2,1]}', encoding="utf-8")
     outcome = run.run(mode)
     assert outcome.task["status"] == "timed_out"
     assert "output_path" not in outcome.task
     assert "no valid allocation" in outcome.task["error"]["details"]["result_error"]["message"]
-    assert json.loads(output.read_text(encoding="utf-8")) == {"allocation": [1, 0]}
+    assert json.loads(output.read_text(encoding="utf-8")) == {"results": [2, 1]}
     assert run.session.journal[-1].payload == outcome.task
     assert outcome.runtime_warnings == ()
     run.plane.agent.run.assert_not_called()
@@ -187,7 +187,7 @@ def test_experience_status_and_total_time_survive_result_delivery(scene_run, sta
     run.plane.agent.run.return_value = AgentRunResult("done")
 
     def summarize(database, task_id, **kwargs):
-        assert (run.root / "output" / "rethink" / "scene1_1.json").is_file()
+        assert (run.root / "output" / "rethink" / "scene1_0_2_2.json").is_file()
         assert latest_scene_task(run.session)["experience"]["status"] == "processing"
         run.clock.now += 2
         return SummaryResult(status, task_id, memory_ids, "invalid response" if status == "failed" else None)

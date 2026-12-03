@@ -25,5 +25,6 @@ ENV PATH="/opt/rade/.venv/bin:$PATH" \
 # Bridge resolves input/ and output/ relative to its working directory.
 WORKDIR /
 RUN mkdir /input /output /.RADE
+COPY run.sh /run.sh
 STOPSIGNAL SIGINT
-ENTRYPOINT ["python", "-m", "interfaces.contest"]
+ENTRYPOINT ["bash", "/run.sh"]

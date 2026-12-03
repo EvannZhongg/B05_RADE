@@ -21,7 +21,7 @@ RADE-server
 
 默认监听 <http://127.0.0.1:8736>。`interfaces/application_host.py` 初始化 `.RADE/`、Session Store 和 Settings Store，然后启动 Bridge 和 HTTP 服务。
 
-从项目根目录启动 `RADE-server` 后，在对话区的 `选择 input/ 场景` 下拉框中选择、预览并运行场景。列表读取启动目录下的 `input/`，文件名使用 `scene<S>_<I>.json`，其中 `S` 为 1 或 2，`I` 为 1–5。
+从项目根目录启动 `RADE-server` 后，在对话区的 `选择 input/ 场景` 下拉框中选择、预览并运行场景。列表读取启动目录下的 `input/`，文件名使用 `scene<S>_<I>_<N>_<M>.json`，其中 `S` 为 1 或 2，`I` 为 0–4。
 
 ## 服务端
 

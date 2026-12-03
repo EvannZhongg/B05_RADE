@@ -216,13 +216,14 @@ can be absent from that list.
 Session summaries include `session_id`, `input_preview` (a preview of the first
 user input), and `started_at` (the first run time in UTC).
 
-For a contest scene, send `scene_input: "scene1_1.json"`. Runtime reads the UTF-8
+For a contest scene, send `scene_input: "scene1_0_2_2.json"`. Runtime reads the UTF-8
 file from `input/` relative to the Bridge process working directory. Filenames
-follow `scene<S>_<I>.json`, with `S` in 1–2 and `I` in 1–5. Runtime validates
-`P` and `v` and derives processing units from the rows of `P` and tasks from
-its columns. The recorded input contains the extracted `T`, `W`, `P`, and `V`
-features, the mode, and a run-relative `source_path`. An invalid scene or mode
-fails the task before execution.
+follow `scene<S>_<I>_<N>_<M>.json`, with `S` in 1–2, `I` in 0–4, and positive
+`N`/`M` for processing units and tasks. Runtime validates the matrix dimensions
+against the filename, validates `P` and `v`, and derives processing units from
+the rows of `P` and tasks from its columns. The recorded input contains the
+extracted `T`, `W`, `P`, and `V` features, the mode, and a run-relative
+`source_path`. An invalid scene or mode fails the task before execution.
 
 - `norethink` runs the baseline solver and exports its allocation. The Agent
   and knowledge tools are inactive, and the terminal event has `usage: null`.

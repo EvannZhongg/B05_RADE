@@ -18,7 +18,8 @@ SCENE = SceneSnapshot(((.5, 0, 1), (.5, .8, 0), (0, 0, 0), (.2, .4, 0)), (10, 20
     ([True, -1, 3, "0"], [(i, "invalid_task_index") for i in range(4)]),
     ([False, 2.0], [(0, "invalid_task_index"), (1, "invalid_task_index"),
                     (2, "missing_assignment"), (3, "missing_assignment")]),
-    ([None, None, None, None, 0, 1], [(4, "unexpected_assignment"), (5, "unexpected_assignment")]),
+    ([0, 0, 0, 0, 0, 1], [(4, "unexpected_assignment"), (5, "unexpected_assignment")]),
+    ([None, None, None, None], [(i, "invalid_task_index") for i in range(4)]),
 ])
 def test_all_invalid_rows_are_reported_without_partial_scores(allocation, expected):
     with pytest.raises(AllocationValidationError) as caught:
@@ -42,10 +43,10 @@ def test_malformed_and_nonfinite_outputs_have_structured_diagnostics(output):
 
 
 def test_coverage_counts_positive_success_and_keeps_zero_probability_assignments_legal():
-    result = evaluate(SCENE, [0, 0, 1, None], detailed=True)
+    result = evaluate(SCENE, [0, 0, 1, 2], detailed=True)
     assert result["expected_value"] == 7.5
-    assert result["assigned_workers"] == 3
-    assert result["unassigned_workers"] == 1
+    assert result["assigned_workers"] == 4
+    assert result["unassigned_workers"] == 0
     assert result["covered_tasks"] == 1
     assert [item["task_index"] for item in result["weakest_tasks"]] == [1, 2, 0]
     assert result["weakest_tasks"][0] == {
@@ -74,8 +75,8 @@ def test_per_task_deltas_show_regressions_and_reconcile_with_total_delta():
             allocation_digest="digest",
         )
 
-    records = {"baseline": record("baseline", [0, 1, None, None]),
-               "candidate": record("candidate", [2, 0, None, None])}
+    records = {"baseline": record("baseline", [0, 1, 2, 2]),
+               "candidate": record("candidate", [2, 0, 2, 2])}
     assert "task_metrics" not in query_experiment(records.__getitem__, "candidate", None)
     compared = query_experiment(records.__getitem__, "candidate", "baseline")["comparison"]
     assert [task["expected_value_delta"] for task in compared["task_deltas"]] == [0, -16, 30]

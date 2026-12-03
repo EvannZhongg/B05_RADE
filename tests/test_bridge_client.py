@@ -138,7 +138,7 @@ class ExternalBridgeClientTest(unittest.TestCase):
         shutil.copyfile(ROOT / "tests/bridge_client/multiplex.mjs", cls.external / "multiplex.mjs")
 
     def setUp(self):
-        for filename in ("scene1_1.json", "scene1_2.json", "scene1_3.json"):
+        for filename in ("scene1_0_2_2.json", "scene1_1_2_2.json", "scene1_2_2_2.json", "scene1_0_3_2.json"):
             (self.external / "input" / filename).unlink(missing_ok=True)
         self.config = self.external / ".RADE"
         if self.config.exists():
@@ -333,7 +333,7 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
                     self.wfile.flush()
 
                 try:
-                    if text == "scene1_1.json":
+                    if text == "scene1_0_2_2.json":
                         chunk("waiting")
                         released.wait(30)
                     chunk("reply:" + text, "stop")
@@ -368,7 +368,7 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(json.loads(result.stdout)["reused_process"])
-            self.assertEqual(requests, ["scene1_1.json", "scene1_2.json", "scene1_3.json"])
+            self.assertEqual(requests, ["scene1_0_2_2.json", "scene1_1_2_2.json", "scene1_2_2_2.json"])
         finally:
             released.set()
             http.shutdown()

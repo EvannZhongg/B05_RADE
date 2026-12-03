@@ -66,10 +66,16 @@ class BridgeProcess:
         self._close_task: asyncio.Task[None] | None = None
 
     @classmethod
-    async def spawn(cls, config_directory: Path, *, cwd: Path | None = None) -> "BridgeProcess":
+    async def spawn(cls, config_directory: Path, *, cwd: Path | None = None,
+                    input_directory: Path | None = None, output_directory: Path | None = None) -> "BridgeProcess":
+        arguments = ["--config-directory", str(config_directory)]
+        if input_directory is not None:
+            arguments.extend(("--input-directory", str(input_directory)))
+        if output_directory is not None:
+            arguments.extend(("--output-directory", str(output_directory)))
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "interfaces.bridge",
-            "--config-directory", str(config_directory),
+            *arguments,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             cwd=cwd,

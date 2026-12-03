@@ -64,7 +64,7 @@ def _rows(path, table):
 def _add_run(db, run_id, status="completed"):
     db.execute("INSERT INTO scene_runs (scene_run_id, session_id, scene_filename, mode, status, "
                "baseline_experiment_id, selected_experiment_id, baseline_expected_value, final_expected_value) "
-               "VALUES (?, ?, 'scene1_1.json', 'rethink', ?, 'baseline', 'selected', 8, 10)",
+               "VALUES (?, ?, 'scene1_0_2_2.json', 'rethink', ?, 'baseline', 'selected', 8, 10)",
                (run_id, f"session-{run_id}", status))
 
 

@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,8 +20,11 @@ async def receive(channel: BridgeChannel, kinds: set[str]) -> dict[str, object]:
     raise RuntimeError("Bridge channel closed before the requested operation finished")
 
 
-async def run_batch(config_directory: Path, modes: tuple[str, ...]) -> int:
-    bridge = await BridgeProcess.spawn(config_directory)
+async def run_batch(config_directory: Path, modes: tuple[str, ...],
+                    input_directory: Path, output_directory: Path) -> int:
+    bridge = await BridgeProcess.spawn(
+        config_directory, input_directory=input_directory, output_directory=output_directory,
+    )
     failures = 0
     try:
         channel = bridge.open_channel("contest")
@@ -32,7 +36,7 @@ async def run_batch(config_directory: Path, modes: tuple[str, ...]) -> int:
             raise RuntimeError(str(listing["error"]))
         filenames = listing["filenames"]
         if not filenames:
-            raise ValueError("No scene<S>_<I>.json inputs found (S=1..2, I=1..5)")
+            raise ValueError("No scene<S>_<I>_<N>_<M>.json inputs found (S=1..2, I=0..4)")
         terminal = {f"scene_task_{status}" for status in ("completed", "failed", "timed_out", "cancelled")}
         for filename in filenames:
             for mode in modes:
@@ -53,10 +57,16 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config-directory", type=Path, default=Path.cwd() / ".RADE")
     parser.add_argument("--mode", choices=("both", "norethink", "rethink"), default="both")
+    parser.add_argument("--task", default="all", help="Process every input scene")
+    parser.add_argument("--test", action="store_true", help="Official template test flag")
+    parser.add_argument("--out-dir", type=Path, default=Path(os.environ.get("OUTPUT_DIR", "/output")))
     args = parser.parse_args(argv)
     modes = ("norethink", "rethink") if args.mode == "both" else (args.mode,)
     try:
-        code = asyncio.run(run_batch(args.config_directory.resolve(), modes))
+        code = asyncio.run(run_batch(
+            args.config_directory.resolve(), modes,
+            Path(os.environ.get("DATA_ROOT", "/input")).resolve(), args.out_dir.resolve(),
+        ))
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"{error}\n")
     except KeyboardInterrupt:

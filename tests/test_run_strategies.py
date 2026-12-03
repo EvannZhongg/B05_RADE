@@ -55,7 +55,7 @@ def run(tmp_path):
     files.resolve_path("solver.py").write_text(CODE, encoding="utf-8")
     session = Session("run")
     turn_id = session.begin_turn("scene")
-    source = tmp_path / "scene1_1.json"
+    source = tmp_path / "scene1_0_2_2.json"
     source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
     jobs = JobManager(session)
     try:
@@ -408,7 +408,7 @@ class TestAuthoredSolverBridge(BridgeTestCase):
             "main_agent": {"tools": {}},
         })
         bridge.open_session(message)
-        (root / "input" / "scene1_1.json").write_text(
+        (root / "input" / "scene1_0_2_2.json").write_text(
             '{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8",
         )
         plane = bridge.host.planes.ensure(bridge.host.sessions)
@@ -445,11 +445,11 @@ class TestAuthoredSolverBridge(BridgeTestCase):
             patch.object(plane.provider, "count_input_tokens", return_value=1),
             patch.object(plane.provider, "stream_cancellable", side_effect=respond),
         ):
-            bridge.run_scene_task({"turn_id": "scene", "scene_input": "scene1_1.json", "mode": "rethink"})
+            bridge.run_scene_task({"turn_id": "scene", "scene_input": "scene1_0_2_2.json", "mode": "rethink"})
         terminal = emitted(stdout)[-1]
         assert terminal["type"] == "scene_task_completed", terminal
         assert terminal["task"]["expected_value"] == 17
-        assert json.loads(Path(terminal["task"]["output_path"]).read_text(encoding="utf-8")) == {"allocation": [1, 0]}
+        assert json.loads(Path(terminal["task"]["output_path"]).read_text(encoding="utf-8")) == {"results": [2, 1]}
 
         # A forced Runtime assembly reloads this run's registration, including parameter defaults.
         rebuilt = bridge.host.planes.ensure(bridge.host.sessions, force=True)

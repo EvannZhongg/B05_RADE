@@ -47,18 +47,18 @@ class ModelPeer(BaseHTTPRequestHandler):
         if isinstance(text, list):
             text = "".join(part.get("text", "") for part in text)
         text = json.loads(text)["filename"]
-        if text == "scene1_1.json":
+        if text == "scene1_0_2_2.json":
             self.server.entered.set()
             self.server.release.wait(15)
         tool_result = next((message for message in reversed(messages) if message["role"] == "tool"), None)
-        if text == "scene2_1.json" and tool_result is None:
+        if text == "scene2_0_2_2.json" and tool_result is None:
             name, arguments = "read_file", {"path": "marker.txt"}
             delta = {"tool_calls": [{"index": 0, "id": "call", "type": "function", "function": {
                 "name": name, "arguments": json.dumps(arguments),
             }}]}
             finish = "tool_calls"
         else:
-            delta = {"content": f"reply:{tool_result['content'] if text == 'scene2_1.json' else text}"}
+            delta = {"content": f"reply:{tool_result['content'] if text == 'scene2_0_2_2.json' else text}"}
             finish = "stop"
         chunks = [
             {"id": "chat", "object": "chat.completion.chunk", "created": 1, "model": "gpt-5",
@@ -104,7 +104,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         path.write_text(json.dumps(config), encoding="utf-8")
         inputs = self.root / "input"
         inputs.mkdir()
-        for filename in ("scene1_1.json", "scene1_2.json", "scene1_3.json", "scene2_1.json"):
+        for filename in ("scene1_0_2_2.json", "scene1_1_2_2.json", "scene1_2_2_2.json", "scene2_0_2_2.json"):
             (inputs / filename).write_text('{"P":[[0.5,0],[0.5,1]],"v":[10,3]}', encoding="utf-8")
         self.bridge = await BridgeProcess.spawn(self.root, cwd=self.root)
 
@@ -137,23 +137,23 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_concurrent_requests_and_cancellation_are_isolated(self):
         first, second = await asyncio.gather(self.open("one"), self.open("two"))
-        first.send({"type": "scene_task_start", "turn_id": "same", "scene_input": "scene1_1.json"})
+        first.send({"type": "scene_task_start", "turn_id": "same", "scene_input": "scene1_0_2_2.json"})
         self.assertTrue(await asyncio.to_thread(self.http.entered.wait, 10))
-        second.send({"type": "scene_task_start", "turn_id": "same", "scene_input": "scene1_2.json"})
+        second.send({"type": "scene_task_start", "turn_id": "same", "scene_input": "scene1_1_2_2.json"})
         _, second_events = await self.until(second, "scene_task_completed")
-        self.assertTrue(any(event.get("text") == "reply:scene1_2.json" for event in second_events))
+        self.assertTrue(any(event.get("text") == "reply:scene1_1_2_2.json" for event in second_events))
         first.send({"type": "cancel", "turn_id": "same"})
         await self.until(first, "scene_task_cancelled")
         await first.close()
         self.assertIsNone(self.bridge.returncode)
-        second.send({"type": "scene_task_start", "turn_id": "next", "scene_input": "scene1_3.json"})
+        second.send({"type": "scene_task_start", "turn_id": "next", "scene_input": "scene1_2_2_2.json"})
         await self.until(second, "scene_task_completed")
         await second.close()
         store = JsonlSessionStore(self.root / "runs")
         self.assertEqual(next(iter(store.load("one").turns.values())).status, "cancelled")
         self.assertEqual(next(iter(store.load("two").turns.values())).status, "completed")
         self.assertEqual([json.loads(item.content)["filename"] for item in store.load("two").items if item.role == "user"],
-                         ["scene1_2.json", "scene1_3.json"])
+                         ["scene1_1_2_2.json", "scene1_2_2_2.json"])
 
 
     async def test_writer_conflict_fails_only_the_contending_channel(self):
@@ -163,11 +163,11 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         error, _ = await self.until(contender, "session_open_failed")
         self.assertEqual(error["error"]["type"], "SessionInUseError")
         await contender.close()
-        owner.send({"type": "scene_task_start", "turn_id": "t", "scene_input": "scene1_2.json"})
+        owner.send({"type": "scene_task_start", "turn_id": "t", "scene_input": "scene1_1_2_2.json"})
         await self.until(owner, "scene_task_completed")
         await owner.close()
         reopened = await self.open("owner", "shared")
-        reopened.send({"type": "scene_task_start", "turn_id": "next", "scene_input": "scene1_3.json"})
+        reopened.send({"type": "scene_task_start", "turn_id": "next", "scene_input": "scene1_2_2_2.json"})
         await self.until(reopened, "scene_task_completed")
 
     async def test_process_failure_reaches_every_channel(self):
@@ -189,7 +189,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
             channel = self.bridge.open_channel(name)
             channel.send({**self.opening, "session_id": name})
             await self.until(channel, "runtime_state")
-            channel.send({"type": "scene_task_start", "turn_id": "t", "scene_input": "scene2_1.json"})
+            channel.send({"type": "scene_task_start", "turn_id": "t", "scene_input": "scene2_0_2_2.json"})
             channels.append(channel)
         for name, channel in zip(("alpha", "beta"), channels):
             _, events = await self.until(channel, "scene_task_completed")
@@ -203,7 +203,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         failed = await asyncio.wait_for(first.read(), 10)
         self.assertEqual(failed["type"], "fatal")
         await first.close()
-        second.send({"type": "scene_task_start", "turn_id": "t", "scene_input": "scene1_2.json"})
+        second.send({"type": "scene_task_start", "turn_id": "t", "scene_input": "scene1_1_2_2.json"})
         await self.until(second, "scene_task_completed")
         self.assertIsNone(self.bridge.returncode)
 
@@ -216,7 +216,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         }}}
         path.write_text(json.dumps(config), encoding="utf-8")
         channel = await self.open("slow")
-        channel.send({"type": "scene_task_start", "turn_id": "t", "scene_input": "scene1_2.json"})
+        channel.send({"type": "scene_task_start", "turn_id": "t", "scene_input": "scene1_1_2_2.json"})
         await self.until(channel, "mcp_server_status")
         started = time.perf_counter()
         channel.send({"type": "cancel", "turn_id": "t"})

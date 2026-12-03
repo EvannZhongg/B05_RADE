@@ -132,7 +132,7 @@ def sample(peer, marker, assembly_only=False):
             "mcp_ready": sum(event.get("status") == "ready" for _, event in events if event["type"] == "mcp_server_status"),
             "mcp_unavailable": sum(event.get("status") == "unavailable" for _, event in events if event["type"] == "mcp_server_status"),
         }
-    peer.send({"type": "scene_task_start", "turn_id": marker, "scene_input": "scene1_1.json"}, marker)
+    peer.send({"type": "scene_task_start", "turn_id": marker, "scene_input": "scene1_0_1_1.json"}, marker)
     finished, _, events = peer.until("scene_task_completed")
     request = next(event["at"] for _, event in events if event["type"] == "benchmark_request")
     first_text = next((at for at, event in events if event["type"] == "assistant_delta"), None)
@@ -170,7 +170,7 @@ def benchmark(args):
             if not args.assembly_only:
                 inputs = config.parent / "input"
                 inputs.mkdir()
-                (inputs / "scene1_1.json").write_text('{"P":[[0.8]],"v":[10]}', encoding="utf-8")
+                (inputs / "scene1_0_1_1.json").write_text('{"P":[[0.8]],"v":[10]}', encoding="utf-8")
             shutil.copyfile(code / "agent_runtime/defaults/agent_config.json", config / "agent_config.json")
             if args.assembly_only:
                 agent = json.loads((args.config / "agent_config.json").read_text(encoding="utf-8"))

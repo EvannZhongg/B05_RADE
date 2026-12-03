@@ -17,7 +17,7 @@ from test_knowledge import comparison
 
 
 def _task(task_id="task-1", **extra):
-    return {"task_id": task_id, "filename": "scene1_1.json", "mode": "norethink",
+    return {"task_id": task_id, "filename": "scene1_0_2_2.json", "mode": "norethink",
             "status": "running", **extra}
 
 
@@ -36,7 +36,7 @@ def _rows(path, table):
 def _scene(tmp_path):
     inputs = tmp_path / "input"
     inputs.mkdir()
-    source = inputs / "scene1_1.json"
+    source = inputs / "scene1_0_2_2.json"
     original = '{"P":[[0.8,0.7],[1,0]],"v":[10,10]}\n'
     source.write_bytes(original.encode("utf-8"))
     root = tmp_path / "files"
@@ -332,11 +332,11 @@ def _completed_sources(tmp_path):
     path = _db(tmp_path)
     session = Session(session_id="s")
     output = tmp_path / "output"
-    result = output / "norethink" / "scene1_1.json"
+    result = output / "norethink" / "scene1_0_2_2.json"
     result.parent.mkdir(parents=True)
     scene, files, _ = _scene(tmp_path)
     allocation = b'{"allocation":[0,1]}'
-    result.write_bytes(allocation)
+    result.write_bytes(b'{"results":[1,2]}')
     files.resolve_path("allocation.json").write_bytes(allocation)
     session.job_finished("e", "experiment", "completed", turn_id="task-1", elapsed_seconds=1,
                          result_summary={"valid": True, "result_ref": "allocation.json",
@@ -370,13 +370,18 @@ def test_final_result_error_and_terminal_status(tmp_path, status):
                for row in _rows(path, "raw_documents"))
 
 
-@pytest.mark.parametrize("corruption", ["overwritten_output", "wrong_score", "foreign_experiment", "invalid_allocation"])
+@pytest.mark.parametrize("corruption", ["overwritten_output", "wrong_score", "foreign_experiment",
+                                       "invalid_allocation", "boolean_task", "float_task"])
 @pytest.mark.parametrize("status", ["completed", "timed_out"])
 def test_final_result_requires_this_runs_verified_allocation(tmp_path, corruption, status):
     path, session, finished, output, scene, files, result = _completed_sources(tmp_path)
     finished["status"] = status
     if corruption == "overwritten_output":
-        result.write_text('{"allocation":[1,0]}', encoding="utf-8")
+        result.write_text('{"results":[2,1]}', encoding="utf-8")
+    elif corruption == "boolean_task":
+        result.write_text('{"results":[true,2]}', encoding="utf-8")
+    elif corruption == "float_task":
+        result.write_text('{"results":[1.0,2]}', encoding="utf-8")
     elif corruption == "wrong_score":
         finished["expected_value"] = 999
     elif corruption == "foreign_experiment":

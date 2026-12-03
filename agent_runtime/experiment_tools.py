@@ -27,7 +27,7 @@ class ExperimentRunTool(Tool):
                 "When reusing knowledge, also supply its exact version; only available versions can execute. "
                 "To submit new or edited Python code, put source_path, description, parameter_schema "
                 "and profiles inside registration; function defaults to solve(scene, parameters, *, seed), returning one zero-based "
-                "task index or None per original row of scene.P. Each profile declares parameters, seed and "
+                "task index per original row of scene.P, assigning every processing unit. Each profile declares parameters, seed and "
                 "timeout_seconds. The runtime registers an immutable execution version including source and profiles. "
                 "Reusing an authored strategy_id updates future experiments; built-in IDs cannot be replaced. "
                 "Omit registration when reusing an existing strategy. Optional parameters override profile "

@@ -13,13 +13,15 @@ from .protocol import PROTOCOL_VERSION, ProtocolError, decode_bridge_command, en
 
 class BridgeServer:
     def __init__(self, stdin: TextIO, stdout: TextIO, *,
-                 config_directory: Path) -> None:
+                 config_directory: Path, input_directory: Path | None = None,
+                 output_directory: Path | None = None) -> None:
         self._stdin = stdin
         self._stdout = stdout
         self._write_lock = Lock()
         self._channels_lock = Lock()
         self._channels: dict[str, tuple[Bridge, Thread]] = {}
-        self._input_directory = Path.cwd().resolve() / "input"
+        self._input_directory = (input_directory or Path.cwd() / "input").resolve()
+        self._output_directory = (output_directory or Path.cwd() / "output").resolve()
         self.services = RuntimeServices(config_directory)
 
     def emit(self, **message: object) -> None:
@@ -52,6 +54,7 @@ class BridgeServer:
                     bridge = Bridge(
                         services=self.services,
                         input_directory=self._input_directory,
+                        output_directory=self._output_directory,
                         send=lambda event, key=channel_id: self.emit(
                             type="channel_event", channel_id=key, event=event,
                         ),

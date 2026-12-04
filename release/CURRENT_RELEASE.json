@@ -1,0 +1,9 @@
+{
+  "release": "7D cleaned source candidate",
+  "input_baseline_zip": "B05_RADE-main-v1.0-7D-full-source.zip",
+  "input_baseline_sha256": "78f93ac1d4f3aa877ef98e214f847e53e5bedca259e07eb26766bab5a585627e",
+  "source_manifest": "release/validation/7d_clean_source.sha256",
+  "manifest_scope": "every file in this ZIP except the manifest itself",
+  "source_zip_sha256": null,
+  "source_zip_sha256_note": "recorded in the external integrated report to avoid a self-reference"
+}

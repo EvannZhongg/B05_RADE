@@ -14,8 +14,6 @@ class LLMRequest:
     messages: tuple[Message, ...]
     tools: tuple[ToolDefinition, ...] = ()
     max_generation_tokens: int | None = None
-    response_schema: dict[str, object] | None = None
-    json_output: bool = False
 
 
 @dataclass(frozen=True)
@@ -40,11 +38,6 @@ class LLMResponse:
 
 
 class LLMProvider(ABC):
-    @property
-    def supports_response_schema(self) -> bool:
-        """Whether this route guarantees schema-constrained generation."""
-        return False
-
     @property
     def token_counting_identity(self) -> object:
         """JSON identity of the route and counting policy for usage anchors."""

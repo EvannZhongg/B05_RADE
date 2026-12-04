@@ -1,10 +1,14 @@
 """Assembly, invalidation and resource ownership for one execution plane."""
 
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
+from typing import Callable
 from agent_core import (
     Agent,
     JobManager,
+    MemoryManager,
+    MemoryReconciler,
     McpConfig,
     SubagentRole,
     SubagentRoleRegistry,
@@ -14,28 +18,27 @@ from agent_core import (
     builtin_catalog,
     load_agent_config,
     merge_mcp_servers,
+    Session,
 )
 from agent_core.prompting import render_system_prompt
 from agent_core.llm import LLMProvider
 from agent_core.tools import ROLE_TOOL_NAMES
 from agent_core.hooks import HookRunner
 from agent_core.execution.process import CancellationSignal
-from rade_tasks.algorithms.builtin import BUILTIN_STRATEGIES
+from rade_tasks.algorithms.registry import BUILTIN_STRATEGIES
 
 from .config import (
     ModelConfig,
     load_config,
     load_prompt_templates,
     load_runtime_skills,
-    load_scene_task_config,
+    memory_store,
 )
 from .execution_plane import ExecutionPlane
 from .experiments import ExperimentRunner
-from .algorithm_tools import AlgorithmEditTool, AlgorithmWriteTool
-from .experiment_tools import ExperimentRunTool
+from .experiment_tools import ExperimentGetTool, ExperimentRunTool, StrategyListTool
 from .instructions import load_runtime_instructions
-from .knowledge_tools import KnowledgeExplainTool, KnowledgeQueryTool, ReflectionProposeTool
-from .memory_summarizer import MemorySummarizer
+from .knowledge_tools import GraphKnowledgeQueryTool, KnowledgeExplainTool, KnowledgeQueryTool, ReflectionProposeTool
 from .plugins import PluginAgent, PluginManager
 from .role_tools import resolve_role_tools
 from .scene_tool import QuerySceneTool, SceneToolContext
@@ -118,8 +121,8 @@ class ExecutionPlaneManager:
             catalog = builtin_catalog()
             catalog = catalog.extend((
                 *mcp.wait_ready(cancellation), QuerySceneTool(),
-                AlgorithmWriteTool(), AlgorithmEditTool(), ExperimentRunTool(),
-                KnowledgeQueryTool(), ReflectionProposeTool(), KnowledgeExplainTool(),
+                StrategyListTool(), ExperimentRunTool(), ExperimentGetTool(),
+                KnowledgeQueryTool(), GraphKnowledgeQueryTool(), ReflectionProposeTool(), KnowledgeExplainTool(),
             ))
             role_tools = {}
             if agent_config.tools.is_enabled("subagent"):
@@ -192,6 +195,34 @@ class ExecutionPlaneManager:
             instructions = plane.instructions
             plugin_agents = plane.plugin_agents
             mcp = plane.mcp
+            store = None
+            memory_context = None
+            if agent_config.memory.enabled:
+                store = memory_store(self._config_directory)
+                store.initialize(session.session.session_id)
+                memory_context = store.load(session.session.session_id)
+            memory = None
+
+            def create_memory(
+                owner: Session,
+            ) -> MemoryManager:
+                assert store is not None
+                return MemoryManager(
+                    session.session.session_id,
+                    store,
+                    MemoryReconciler(
+                        main_provider,
+                        prompt=prompts.run_memory,
+                        max_tokens=agent_config.memory.max_tokens,
+                        on_auxiliary_call=partial(
+                            owner.auxiliary_model_completed, model=main_provider.model_name,
+                        ),
+                    ),
+                )
+
+            if memory_context is not None:
+                memory = create_memory(session.session)
+
             jobs = JobManager(session.session)
             plane.jobs = jobs
             jobs.set_update_callback(self.callbacks.on_job_update)
@@ -204,6 +235,7 @@ class ExecutionPlaneManager:
                 instructions,
                 plugin_agents,
                 plane.role_tools,
+                create_memory if store is not None else None,
             )
             context = SceneToolContext(
                 workspace=files,
@@ -213,10 +245,10 @@ class ExecutionPlaneManager:
                 mcp=mcp,
                 subagents=subagents,
                 jobs=jobs,
-                experiments=ExperimentRunner(BUILTIN_STRATEGIES, jobs, files,
-                                             strategy_directory=self._agent_config_path.parent / "strategies"),
+                experiments=ExperimentRunner(BUILTIN_STRATEGIES, jobs, files),
                 skills=skills,
                 plan=session.plan,
+                memory=memory,
                 hooks=plane.hooks,
                 on_hook_event=lambda event: self.callbacks.on_event(event, session.session.current_turn_id),
             )
@@ -226,25 +258,19 @@ class ExecutionPlaneManager:
                 session=session.session,
                 system_prompt=render_system_prompt(
                     prompts.system,
-                    skills if agent_config.tools.is_enabled("read_skill") else None,
+                    skills,
                     instructions=instructions,
                     mcp_instructions=mcp.instructions_for(
                         tool.name for tool in tools.definitions
                     ),
                 ),
                 consolidator_prompt=prompts.consolidator,
+                memory_context=memory_context,
                 config=agent_config,
                 tools=tools,
                 context=context,
             )
-            scene_config = load_scene_task_config(self._agent_config_path)
-            if scene_config.memory_enabled:
-                plane.scene_memory = MemorySummarizer(
-                    main_provider, max_input_tokens=min(8192, scene_config.memory_max_input_tokens),
-                    max_generation_tokens=min(2048, scene_config.memory_max_generation_tokens or 2048,
-                                              main_provider.max_context_tokens // 4),
-                    output_reserve_tokens=agent_config.output_reserve_tokens,
-                )
+            plane.memory = memory
             plane.agent = agent
             plane.tool_context = context
             plane.context_window = agent.context_window()
@@ -262,8 +288,8 @@ class ExecutionPlaneManager:
         return OpenAIProvider(
             model=config.model,
             api=config.api,
-            base_url=config.base_url,
-            api_key=config.api_key,
+            base_url=config.url,
+            api_key=config.key,
             max_context_tokens=config.max_context_tokens,
             request_timeout_seconds=(
                 agent_config.provider.request_timeout_seconds
@@ -283,6 +309,7 @@ class ExecutionPlaneManager:
         runtime_instructions: RuntimeInstructions,
         plugin_agents: tuple[PluginAgent, ...],
         role_tools: dict[str, tuple[str, ...]],
+        memory_factory: Callable[[Session], MemoryManager] | None,
     ) -> SubagentRuntime | None:
         """Build the sub-agent runtime, or None when no role is configured."""
         if not agent_config.tools.is_enabled("subagent"):
@@ -318,6 +345,7 @@ class ExecutionPlaneManager:
             subagent_prompt_template=subagent_prompt_template,
             consolidator_prompt=consolidator_prompt,
             runtime_instructions=runtime_instructions,
+            memory_factory=memory_factory,
         )
 
 

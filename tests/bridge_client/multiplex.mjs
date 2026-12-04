@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 
 await mkdir('input', { recursive: true });
-for (const name of ['scene1_0_2_2.json', 'scene1_1_2_2.json', 'scene1_2_2_2.json']) {
+for (const name of ['scene1_1.json', 'scene1_2.json', 'scene1_3.json']) {
   await writeFile(`input/${name}`, '{"P":[[0.5,0],[0.5,1]],"v":[10,3]}');
 }
 import { BridgeClient } from '@rade/client';
@@ -68,11 +68,11 @@ try {
   open('one');
   open('two');
   await Promise.all([until('one', 'runtime_state'), until('two', 'runtime_state')]);
-  client.send({ type: 'scene_task_start', turn_id: 'same', scene_input: 'scene1_0_2_2.json' }, 'one');
+  client.send({ type: 'scene_task_start', turn_id: 'same', scene_input: 'scene1_1.json' }, 'one');
   assert.equal((await until('one', 'assistant_delta')).text, 'waiting');
-  client.send({ type: 'scene_task_start', turn_id: 'same', scene_input: 'scene1_1_2_2.json' }, 'two');
+  client.send({ type: 'scene_task_start', turn_id: 'same', scene_input: 'scene1_2.json' }, 'two');
   const second = await until('two', 'scene_task_completed');
-  assert.ok(second.transcript.items.some(item => item.content === 'reply:scene1_1_2_2.json'));
+  assert.ok(second.transcript.items.some(item => item.content === 'reply:scene1_2.json'));
   client.cancel('same', 'one');
   const cancelled = await until('one', 'scene_task_cancelled');
   client.send({ type: 'session_snapshot' }, 'one');
@@ -84,16 +84,16 @@ try {
   client.closeChannel('one');
   await until('one', 'channel_closed');
   assert.equal(processEnded, false);
-  client.send({ type: 'scene_task_start', turn_id: 'next', scene_input: 'scene1_2_2_2.json' }, 'two');
+  client.send({ type: 'scene_task_start', turn_id: 'next', scene_input: 'scene1_3.json' }, 'two');
   const continued = await until('two', 'scene_task_completed');
-  assert.ok(continued.transcript.items.some(item => item.content === 'reply:scene1_2_2_2.json'));
+  assert.ok(continued.transcript.items.some(item => item.content === 'reply:scene1_3.json'));
   for (const channelId of ['one', 'two']) {
     const events = logs.get(channelId).filter(event => event.event_sequence !== undefined);
     assert.deepEqual(events.map(event => event.event_sequence), events.map((_, index) => index + 1));
   }
   open('one');
   const reopened = await until('one', 'session_ready');
-  assert.ok(reopened.transcript.items.some(item => item.role === 'user' && JSON.parse(item.content).filename === 'scene1_0_2_2.json'));
+  assert.ok(reopened.transcript.items.some(item => item.role === 'user' && JSON.parse(item.content).filename === 'scene1_1.json'));
   assert.equal((await until('one', 'runtime_state')).phase, 'inactive');
   assert.equal((await client.shutdown()).code, 0);
   assert.deepEqual(errors, []);

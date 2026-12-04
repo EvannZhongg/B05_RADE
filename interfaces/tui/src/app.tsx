@@ -307,18 +307,10 @@ export function App(props: AppProps): React.ReactElement {
 
         <Transcript state={state} />
 
-        {(state.sceneTask?.status === 'completed' || state.sceneTask?.status === 'timed_out')
-          && state.sceneTask.output_path !== undefined && state.sceneTask.expected_value !== undefined ? (
+        {state.sceneTask?.status === 'completed' ? (
           <Text>Result saved to {state.sceneTask.output_path} · Expected value {state.sceneTask.expected_value.toPrecision(8)}</Text>
         ) : state.sceneTask?.status === 'interrupted' ? (
           <Text color="yellow">{state.sceneTask.error.message}</Text>
-        ) : null}
-        {state.sceneTask?.experience && state.sceneTask.experience.status !== 'skipped' ? (
-          <Text color={state.sceneTask.experience.status === 'failed' ? 'yellow' : undefined}>
-            Experience: {state.sceneTask.experience.status} · {state.sceneTask.experience.elapsed_seconds.toFixed(1)}s
-            {state.sceneTask.experience.error ? ` · ${state.sceneTask.experience.error}` : ''}
-            {state.sceneTask.solving_elapsed_seconds !== undefined ? ` · Solving ${state.sceneTask.solving_elapsed_seconds.toFixed(1)}s` : ''}
-          </Text>
         ) : null}
 
         {state.plan ? <PlanView plan={state.plan} /> : null}

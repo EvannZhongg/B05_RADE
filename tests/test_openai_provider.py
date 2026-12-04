@@ -110,57 +110,6 @@ class OpenAIProviderTest(unittest.TestCase):
         self.assertNotIn("tool_choice", body)
         self.assertNotIn("stream_options", body)
 
-    def test_response_schema_uses_each_native_api_format(self):
-        schema = {"type": "object", "properties": {"value": {"type": "string"}},
-                  "required": ["value"], "additionalProperties": False}
-        request = LLMRequest("Return JSON", (Message("user", "ping"),), response_schema=schema)
-        for api, events in (
-            ("responses", [response_event([output_message('{"value":"ok"}')])]),
-            ("chat_completions", [chat_chunk({"content": '{"value":"ok"}'}, finish="stop")]),
-        ):
-            with self.subTest(api=api), self.transport(events) as requests:
-                provider = self.provider(api=api)
-                result = provider.stream(request, lambda _: None)
-                self.assertEqual(result.content, '{"value":"ok"}')
-                body = json.loads(requests[0].content)
-                expected = {"name": "structured_response", "strict": True, "schema": schema}
-                if api == "responses":
-                    self.assertEqual(body["text"]["format"], {"type": "json_schema", **expected})
-                    self.assertNotIn("response_format", body)
-                else:
-                    self.assertEqual(body["response_format"], {"type": "json_schema", "json_schema": expected})
-                    self.assertNotIn("text", body)
-                self.assertGreater(provider.count_input_tokens(request), provider.count_input_tokens(
-                    LLMRequest("Return JSON", (Message("user", "ping"),)),
-                ))
-
-    def test_json_object_request_uses_each_native_api_format(self):
-        request = LLMRequest("Return JSON", (Message("user", "ping"),), json_output=True)
-        for api, events in (
-            ("responses", [response_event([output_message('{"memories":[]}')])]),
-            ("chat_completions", [chat_chunk({"content": '{"memories":[]}'}, finish="stop")]),
-        ):
-            with self.subTest(api=api), self.transport(events) as requests:
-                self.provider(api=api).stream(request, lambda _: None)
-                body = json.loads(requests[0].content)
-                self.assertEqual(body["text"]["format"] if api == "responses" else body["response_format"], {"type": "json_object"})
-                for parameter in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
-                    self.assertNotIn(parameter, body)
-
-    def test_unlisted_compatible_model_does_not_claim_schema_support(self):
-        provider = OpenAIProvider(model="qwen3.8-27b", api="chat_completions", max_context_tokens=131072)
-        self.assertFalse(provider.supports_response_schema)
-        self.assertTrue(self.provider().supports_response_schema)
-
-    def test_verified_qwen_route_supports_schema_without_claiming_other_relays(self):
-        for base_url, api, supported in (
-            ("https://dashscope.aliyuncs.com/compatible-mode/v1", "chat_completions", True),
-            ("https://relay.example/v1", "chat_completions", False),
-            ("https://dashscope.aliyuncs.com/compatible-mode/v1", "responses", False),
-        ):
-            provider = OpenAIProvider(model="qwen3.8-27b", api=api, base_url=base_url, max_context_tokens=131072)
-            self.assertEqual(provider.supports_response_schema, supported)
-
     def test_streams_text_and_reasoning_but_uses_completed_content(self):
         events = [
             {"type": "response.reasoning_summary_text.delta", "delta": "Thinking"},

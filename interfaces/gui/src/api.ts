@@ -27,6 +27,14 @@ export type SessionSearchMatch = SessionSummary & {
 export type SessionSearchResults = { matches: SessionSearchMatch[]; has_more: boolean };
 export type ModelOption = { id: string; model: string };
 export type ModelOptions = { default: string; models: ModelOption[] };
+export type MemoryDocument = {
+  preferences: string[];
+  facts: string[];
+  decisions: string[];
+};
+export type MemorySnapshot = {
+  runs: { run_id: string; memory: MemoryDocument }[];
+};
 export type Directory = {
   path: string;
   entries: { name: string; type: "directory" | "file" | "symlink" | "other" }[];

@@ -17,7 +17,7 @@ from tests.skill_fixtures import write_skill
 
 PROVIDERS = {
     "main_agent": {"provider": "first"},
-    "providers": {"first": {"model": "openai/first", "api_key": "${FIRST_KEY}"}},
+    "providers": {"first": {"model": "openai/first", "key": "${FIRST_KEY}"}},
 }
 
 AGENT = {
@@ -54,28 +54,8 @@ class SettingsStoreTest(unittest.TestCase):
         })
         self.assertEqual(snapshot["agent"]["memory"], {
             "enabled": True,
-            "max_input_tokens": 16384,
-            "max_generation_tokens": None,
+            "max_tokens": 3000,
         })
-
-    def test_scene_input_budget_is_saved_and_validated(self) -> None:
-        snapshot = self.store.save_agent({"memory": {"max_input_tokens": 4096}})
-        self.assertEqual(snapshot["agent"]["memory"]["max_input_tokens"], 4096)
-        before = self.store.agent_path.read_bytes()
-        with self.assertRaises(ValueError):
-            self.store.save_agent({"memory": {"max_input_tokens": 0}})
-        self.assertEqual(self.store.agent_path.read_bytes(), before)
-
-    def test_scene_output_limit_can_be_set_and_cleared(self) -> None:
-        snapshot = self.store.save_agent({"memory": {"max_generation_tokens": 32768}})
-        self.assertEqual(snapshot["agent"]["memory"]["max_generation_tokens"], 32768)
-        snapshot = self.store.save_agent({"memory": {"max_generation_tokens": None}})
-        self.assertIsNone(snapshot["agent"]["memory"]["max_generation_tokens"])
-        self.assertIsNone(json.loads(self.store.agent_path.read_text(encoding="utf-8"))["memory"]["max_generation_tokens"])
-        before = self.store.agent_path.read_bytes()
-        with self.assertRaises(ValueError):
-            self.store.save_agent({"memory": {"max_generation_tokens": 0}})
-        self.assertEqual(self.store.agent_path.read_bytes(), before)
 
     def test_snapshot_lists_rade_skills_and_enabled_plugin_skills(self) -> None:
         write_skill(self.root / "skills", "demo", name="standalone")
@@ -99,17 +79,15 @@ class SettingsStoreTest(unittest.TestCase):
         })
         document = json.loads((self.root / "provider_config.json").read_text())
         self.assertEqual(document["main_agent"]["provider"], "second")
-        self.assertEqual(document["providers"]["second"]["api_key"], "${RADE_SECOND_API_KEY}")
-        self.assertEqual(document["providers"]["second"]["base_url"], "https://example.test/v1")
+        self.assertEqual(document["providers"]["second"]["key"], "${RADE_SECOND_API_KEY}")
         self.assertIn("RADE_SECOND_API_KEY=new-secret", (self.root / ".env").read_text())
         self.assertEqual(snapshot["default_provider"], "second")
 
     def test_invalid_agent_update_does_not_replace_file(self) -> None:
         before = (self.root / "agent_config.json").read_text()
-        for payload in ({"max_same_tool_calls": 0}, {"memory": {"enabled": "yes"}}):
-            with self.subTest(payload=payload), self.assertRaises(ValueError):
-                self.store.save_agent(payload)
-            self.assertEqual((self.root / "agent_config.json").read_text(), before)
+        with self.assertRaises(ValueError):
+            self.store.save_agent({"max_same_tool_calls": 0})
+        self.assertEqual((self.root / "agent_config.json").read_text(), before)
 
     def test_clearing_provider_secret_removes_its_dotenv_reference(self) -> None:
         (self.root / ".env").write_text("FIRST_KEY=secret\nOTHER=kept\n", encoding="utf-8")

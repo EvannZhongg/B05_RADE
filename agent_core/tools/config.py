@@ -11,16 +11,11 @@ TOOL_NAMES = (
     "shell",
     "subagent",
     "job_control",
-    "read_skill",
-    "update_plan",
 )
 
-# Skill access is shared through the main agent's read_skill switch.
+# Skill tools are selected when skills are available.
 # Subagents cannot delegate work or manage parent jobs.
-ROLE_TOOL_NAMES = tuple(
-    name for name in TOOL_NAMES
-    if name not in {"subagent", "job_control", "read_skill", "update_plan"}
-)
+ROLE_TOOL_NAMES = tuple(name for name in TOOL_NAMES if name not in {"subagent", "job_control"})
 
 
 @dataclass(frozen=True)

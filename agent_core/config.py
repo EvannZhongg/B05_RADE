@@ -14,6 +14,12 @@ class ContextCompressionConfig:
 
 
 @dataclass(frozen=True)
+class MemoryConfig:
+    enabled: bool = True
+    max_tokens: int = 3000
+
+
+@dataclass(frozen=True)
 class ProviderRequestConfig:
     request_timeout_seconds: int = 300
     max_retries: int = 2
@@ -43,6 +49,7 @@ class AgentConfig:
         default_factory=ContextCompressionConfig
     )
     mcp: McpConfig = field(default_factory=McpConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
     subagent_roles: dict[str, SubagentRoleConfig] = field(
         default_factory=dict
     )
@@ -69,6 +76,7 @@ def load_agent_config(path: Path) -> AgentConfig:
     subagent_roles = _subagent_roles(data.get("subagent_roles"))
     context = _context_config(data.get("context"))
     mcp = load_mcp_config(data.get("mcp"))
+    memory = _memory_config(data.get("memory"))
     return AgentConfig(
         max_same_tool_calls=max_same_tool_calls,
         output_reserve_tokens=output_reserve_tokens,
@@ -78,6 +86,7 @@ def load_agent_config(path: Path) -> AgentConfig:
         subagent_roles=subagent_roles,
         context=context,
         mcp=mcp,
+        memory=memory,
     )
 
 
@@ -196,6 +205,22 @@ def _context_config(value: object) -> ContextCompressionConfig:
     )
     return ContextCompressionConfig(
         enabled, trigger, keep_recent_units, user_anchor_token_budget
+    )
+
+
+def _memory_config(value: object) -> MemoryConfig:
+    if value is None:
+        return MemoryConfig()
+    if not isinstance(value, dict):
+        raise ValueError("config field 'memory' must be an object")
+    enabled = value.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("config field 'memory.enabled' must be a boolean")
+    return MemoryConfig(
+        enabled=enabled,
+        max_tokens=_positive_integer_with_default(
+            value, "max_tokens", 3000, prefix="memory"
+        ),
     )
 
 

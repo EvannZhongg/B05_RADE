@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Callable, Iterable
 
 from .config import AgentConfig
 from .llm import LLMProvider
+from .memory import MemoryManager
 from .prompting import render_subagent_prompt
 from .session import Session
 from .session_store import JsonlSessionStore
@@ -88,6 +89,7 @@ class SubagentRuntime:
         runtime_instructions: RuntimeInstructions,
         *,
         tool_policy: ToolPolicy | None = None,
+        memory_factory: Callable[[Session], MemoryManager] | None = None,
     ) -> None:
         self._config = config
         self._catalog = catalog
@@ -96,6 +98,7 @@ class SubagentRuntime:
         self._consolidator_prompt = consolidator_prompt
         self._runtime_instructions = runtime_instructions
         self._tool_policy = tool_policy
+        self._memory_factory = memory_factory
 
     @property
     def roles(self) -> SubagentRoleRegistry:
@@ -114,6 +117,10 @@ class SubagentRuntime:
 
         role = self._roles.get(role_name)
         session = Session()
+        memory = (
+            self._memory_factory(session)
+            if self._memory_factory is not None else None
+        )
         store = self._store(parent)
         artifact_directory = parent.workspace.path / "artifacts" / "subagents" / session.session_id
         # A child never reaches the sub-agent runtime, so it cannot spawn
@@ -125,6 +132,7 @@ class SubagentRuntime:
             subagents=None,
             jobs=None,
             plan=None,
+            memory=memory,
             cancellation=cancellation,
             agent_role=role.name,
             parent_session_id=parent.session.session_id,
@@ -133,7 +141,8 @@ class SubagentRuntime:
         tools = self._catalog.select(
             (
                 *role.tools,
-                *(("read_skill",) if self._config.tools.is_enabled("read_skill") else ()),
+                "read_skill",
+                "remember",
             ),
             context,
             policy=self._tool_policy,
@@ -144,7 +153,7 @@ class SubagentRuntime:
             system_prompt=render_subagent_prompt(
                 self._subagent_prompt_template,
                 role,
-                parent.skills if self._config.tools.is_enabled("read_skill") else None,
+                parent.skills,
                 instructions=self._runtime_instructions,
                 mcp_instructions=(
                     context.mcp.instructions_for(tool.name for tool in tools.definitions)
@@ -152,6 +161,9 @@ class SubagentRuntime:
                 ),
             ),
             consolidator_prompt=self._consolidator_prompt,
+            memory_context=(
+                memory.store.load(memory.run_id) if memory is not None else None
+            ),
             config=self._config,
             tools=tools,
             context=context,
@@ -170,6 +182,8 @@ class SubagentRuntime:
                     turn_control=control,
                     input_source="delegation",
                 )
+                if memory is not None:
+                    memory.reconcile_pending(check_cancelled=control.raise_if_cancelled)
             finally:
                 session.attach_journal_sink(None)
         # Full report delivery is separate from the bounded progress snapshots.

@@ -11,14 +11,11 @@ from .scene import SceneSnapshot
 @dataclass(frozen=True)
 class SceneResult:
     experiment_id: str
-    allocation: list[int]
+    allocation: list[int | None]
     expected_value: float
 
     def to_json(self) -> bytes:
-        return (json.dumps(self.to_dict(), allow_nan=False) + "\n").encode("utf-8")
-
-    def to_dict(self) -> dict[str, list[int]]:
-        return {"results": [task + 1 for task in self.allocation]}
+        return (json.dumps({"allocation": self.allocation}, allow_nan=False) + "\n").encode("utf-8")
 
 
 def select_result(scene: SceneSnapshot, candidates: Iterable[tuple[str, object]]) -> SceneResult:

@@ -48,7 +48,7 @@ class JobControlTest(unittest.TestCase):
         self.assertEqual([item["status"] for item in listed], ["running", "submitted"])
         self.assertEqual(listed[1]["elapsed_seconds"], 0)
         self.assertEqual(self.call("cancel", queued.job_id)["job"]["status"], "cancelled")
-        self.assertFalse(self.jobs.get(running.job_id).cancel_requested)
+        self.assertFalse(self.call("get", running.job_id)["job"]["cancel_requested"])
         cancelling = self.call("cancel", running.job_id)["job"]
         self.assertEqual(cancelling["status"], "running")
         self.assertTrue(cancelling["cancel_requested"])
@@ -341,8 +341,7 @@ class JobControlTest(unittest.TestCase):
         catalog = builtin_catalog()
         schema = self.tool.definition(self.context).parameters
         self.assertEqual(schema["properties"]["action"]["enum"], ["get", "cancel"])
-        self.assertEqual(schema["required"], ["action"])
-        self.assertIn("group_id", schema["properties"])
+        self.assertEqual(schema["required"], ["action", "job_id"])
         self.assertEqual(len(catalog.select(("job_control",), self.context).definitions), 1)
         child = replace(self.context, jobs=None)
         self.assertEqual(catalog.select(("job_control",), child).definitions, ())

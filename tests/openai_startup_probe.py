@@ -51,9 +51,9 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     open_session_message(root, provider_config={
         "main_agent": {"provider": "native"},
-        "providers": {"native": ({"model": "deepseek/deepseek-flash", "api_key": "test-key"}
+        "providers": {"native": ({"model": "deepseek/deepseek-flash", "key": "test-key"}
                                  if "--deepseek" in sys.argv else
-                                 {"model": "gpt-6-astra", "api_key": "test-key", "api": "responses"})},
+                                 {"model": "gpt-6-astra", "key": "test-key", "api": "responses"})},
     }, agent_config={"max_same_tool_calls": 5, "workspace_instruction_files": [],
                      "scratch_workspace_root": str(root / "scratch"),
                      "output_reserve_tokens": 100, "memory": {"enabled": False},
@@ -62,11 +62,11 @@ with tempfile.TemporaryDirectory() as directory:
     host.open_session()
     inputs = root / "input"
     inputs.mkdir()
-    (inputs / "scene1_0_1_1.json").write_text('{"P":[[0.8]],"v":[10]}', encoding="utf-8")
+    (inputs / "scene1_1.json").write_text('{"P":[[0.8]],"v":[10]}', encoding="utf-8")
     turn_start = time.perf_counter()
     try:
         with patch("agent_core.providers.openai_provider.OpenAI", side_effect=client):
-            result = host.run_scene_task("benchmark", "scene1_0_1_1.json", inputs, root / "output")
+            result = host.run_scene_task("benchmark", "scene1_1.json", inputs, root / "output")
         assert result.task["status"] == "completed", result
         provider = host.planes.current.provider
         tools = (ToolDefinition("probe", "Read a file.", {"type": "object", "properties": {"path": {"type": "string"}}}),)

@@ -1,4 +1,5 @@
 import atexit
+import ctypes
 import locale
 import os
 import shutil
@@ -11,8 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
+if os.name == "nt":
+    from ctypes import wintypes
+
 from ..turn_control import AgentCancelled
-from .resource_limits import ProcessLimits, ProcessScope
 
 
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 60
@@ -21,6 +24,58 @@ MAX_COMMAND_OUTPUT_CHARS = 50 * 1024
 SPOOL_FILE_PREFIX = "RADE-shell-"
 STALE_SPOOL_AGE_SECONDS = 24 * 60 * 60
 _SPOOL_PATHS: set[Path] = set()
+
+
+if os.name == "nt":
+    class _JobBasicLimit(ctypes.Structure):
+        _fields_ = [
+            ("per_process_time", ctypes.c_longlong), ("per_job_time", ctypes.c_longlong),
+            ("flags", wintypes.DWORD), ("min_working_set", ctypes.c_size_t),
+            ("max_working_set", ctypes.c_size_t), ("active_process_limit", wintypes.DWORD),
+            ("affinity", ctypes.c_size_t), ("priority_class", wintypes.DWORD),
+            ("scheduling_class", wintypes.DWORD),
+        ]
+
+    class _JobIoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            "read_operations", "write_operations", "other_operations",
+            "read_bytes", "write_bytes", "other_bytes")]
+
+    class _JobExtendedLimit(ctypes.Structure):
+        _fields_ = [
+            ("basic", _JobBasicLimit), ("io", _JobIoCounters),
+            ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+            ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t),
+        ]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel32.SetInformationJobObject.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    _kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    _kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    _kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    _kernel32.TerminateJobObject.restype = wintypes.BOOL
+    _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+
+
+def _windows_job_for(process: subprocess.Popen[bytes]) -> int | None:
+    """Contain a Windows command tree; closing the handle kills remaining children."""
+    if os.name != "nt":
+        return None
+    job = _kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    limits = _JobExtendedLimit()
+    limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if (not _kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+            or not _kernel32.AssignProcessToJobObject(job, int(process._handle))):
+        _kernel32.CloseHandle(job)
+        return None
+    return job
 
 
 @dataclass(frozen=True)
@@ -102,8 +157,6 @@ def _execute_process(
     cancellation: CancellationSignal | None,
     environment: dict[str, str] | None = None,
     stdin: bytes | None = None,
-    limits: ProcessLimits | None = None,
-    resource_scope: ProcessScope | None = None,
 ) -> CommandExecutionResult:
     if cancellation is not None and cancellation.cancelled:
         raise CommandCancelled
@@ -115,18 +168,6 @@ def _execute_process(
         raise ValueError(
             f"command timeout must be positive and at most {MAX_COMMAND_TIMEOUT_SECONDS} seconds"
         )
-
-    if limits is not None:
-        scope = ProcessScope(limits)
-        try:
-            return _execute_process(
-                scope.argv(argv), command=command, working_directory=working_directory,
-                timeout_seconds=timeout_seconds, cancellation=cancellation,
-                environment=environment, stdin=stdin,
-                resource_scope=scope,
-            )
-        finally:
-            scope.close()
 
     deadline = time.monotonic() + timeout_seconds
     _reap_stale_spools()
@@ -159,6 +200,7 @@ def _execute_process(
         raise
 
     process = None
+    process_job = None
     input_file = None
     timed_out = False
     try:
@@ -176,28 +218,25 @@ def _execute_process(
             stderr=stderr_file,
             start_new_session=True,
         )
+        process_job = _windows_job_for(process)
         while process.poll() is None:
             if cancellation is not None and cancellation.cancelled:
-                _kill_process_tree(process)
+                _kill_process_tree(process, process_job)
                 process.wait()
                 raise CommandCancelled
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 timed_out = True
-                _kill_process_tree(process)
+                _kill_process_tree(process, process_job)
                 process.wait()
                 break
             try:
                 process.wait(timeout=min(0.1, remaining))
             except subprocess.TimeoutExpired:
                 pass
-        # Descendants must stop before reading spools: a surviving writer could
-        # otherwise keep a stream growing after the command itself has exited.
-        if resource_scope is not None:
-            resource_scope.close()
     except BaseException:
         if process is not None:
-            _kill_process_tree(process)
+            _kill_process_tree(process, process_job)
             process.wait()
         stdout_file.close()
         stderr_file.close()
@@ -205,6 +244,8 @@ def _execute_process(
         _unlink_best_effort(stderr_path)
         raise
     finally:
+        if process_job is not None:
+            _kernel32.CloseHandle(process_job)
         if input_file is not None:
             input_file.close()
         stdout_file.close()
@@ -286,14 +327,20 @@ def _powershell_7() -> str:
     raise RuntimeError("Windows shell requires PowerShell 7 (pwsh.exe)")
 
 
-def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
+def _kill_process_tree(process: subprocess.Popen[bytes], job: int | None = None) -> None:
     """Terminate the command and its descendants."""
     if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        if job is not None and _kernel32.TerminateJobObject(job, 1):
+            return
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+            )
+        except subprocess.TimeoutExpired:
+            pass
+        if process.poll() is None:
+            process.kill()
         return
     try:
         os.killpg(process.pid, signal.SIGKILL)

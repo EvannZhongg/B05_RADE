@@ -1,11 +1,9 @@
 import json
-import sqlite3
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +28,9 @@ from agent_core import (
     JobStatusEvent,
     Message,
     LLMResponse,
+    MemoryCandidate,
+    MemoryDocument,
+    MemoryStore,
     PlanManager,
     PlanSnapshot,
     PlanStep,
@@ -51,7 +52,6 @@ from agent_core.session_paths import session_directory
 from agent_core.projection import project_context_units
 from agent_core.tools.config import ROLE_TOOL_NAMES, TOOL_NAMES
 from agent_runtime.host import RuntimeHost
-from rade_tasks.memory.summaries import SummaryResult
 from agent_runtime.execution_plane import ExecutionPlane
 from interfaces.bridge.protocol import (
     attachment_replaced_message,
@@ -351,7 +351,7 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 11,
+                "protocol_version": 10,
                 "session_id": "s1",
                 "provider": "test",
                 "model": "test/model",
@@ -552,7 +552,7 @@ class BridgeInteractionTest(BridgeTestCase):
     def test_routes_cancel_for_a_turn_queued_before_run_turn(self) -> None:
         bridge, stdout = self.make_bridge(
             [
-                '{"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}',
+                '{"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}',
                 '{"type": "cancel", "turn_id": "t1"}',
             ]
         )
@@ -580,11 +580,9 @@ class BridgeCancellationTest(BridgeTestCase):
                 bridge, _ = self.make_bridge([command] if command is not None else [])
                 results = []
                 errors = []
-                agent_entered = threading.Event()
 
                 class WaitingAgent:
                     def run(self, *args, **kwargs):
-                        agent_entered.set()
                         bridge._start_reader()
                         bridge._reader.join(2)
                         kwargs["turn_control"].raise_if_cancelled()
@@ -597,7 +595,7 @@ class BridgeCancellationTest(BridgeTestCase):
                         plane = bridge.host.planes.ensure(bridge.host.sessions)
                         plane.agent = WaitingAgent()
                         results.append(bridge.host.run_scene_task(
-                            "t1", "scene1_0_2_2.json", root / "input", root / "output",
+                            "t1", "scene1_1.json", root / "input", root / "output",
                         ))
                     except BaseException as error:
                         errors.append(error)
@@ -605,8 +603,6 @@ class BridgeCancellationTest(BridgeTestCase):
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
                 try:
-                    # Check cancellation latency after scene/bootstrap work has finished.
-                    self.assertTrue(agent_entered.wait(10))
                     thread.join(3)
                     self.assertFalse(thread.is_alive())
                     self.assertEqual(errors, [])
@@ -657,7 +653,7 @@ class BridgeServeTest(BridgeTestCase):
 
     def test_rejects_turn_before_open_session(self) -> None:
         bridge, _ = self.make_bridge(
-            ['{"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}']
+            ['{"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}']
         )
         with self.assertRaises(SystemExit):
             bridge.serve()
@@ -758,7 +754,7 @@ class ScriptedAgent:
         turn_id: str | None = None,
         turn_control: TurnControl | None = None,
         input_source: str = "user",
-        *, tools=None, runtime_context=None,
+        *, tools=None,
     ) -> None:
         self._session.begin_turn(turn_id)
         self._session.add_item("user", user_input)
@@ -786,7 +782,7 @@ class FailingAgent:
         turn_id: str | None = None,
         turn_control: TurnControl | None = None,
         input_source: str = "user",
-        *, tools=None, runtime_context=None,
+        *, tools=None,
     ) -> None:
         # A provider can fail only after the Runtime has durably opened a turn.
         self._session.begin_turn(turn_id)
@@ -805,13 +801,29 @@ class SuccessfulAgent:
         turn_id: str | None = None,
         turn_control: TurnControl | None = None,
         input_source: str = "user",
-        *, tools=None, runtime_context=None,
+        *, tools=None,
     ) -> object:
         self._session.begin_turn(turn_id)
         self._session.add_item("user", user_input)
         self._session.add_item("assistant", "done")
         self._session.finish_turn("completed", turn_id)
         return AgentRunResult("done")
+
+
+class MemorySpy:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def begin_turn(self) -> None:
+        self.calls.append("begin")
+
+    def discard_pending(self) -> None:
+        self.calls.append("discard")
+
+    def reconcile_pending(self, *, check_cancelled) -> bool:
+        check_cancelled()
+        self.calls.append("reconcile")
+        return True
 
 
 class InterruptedTurnTest(BridgeTestCase):
@@ -836,7 +848,7 @@ class InterruptedTurnTest(BridgeTestCase):
     def start_turn(self, agent: object) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         plane.agent = agent
-        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
 
     def stored_items(self) -> list[Message]:
         return self.store.load(self.session_id).items
@@ -845,7 +857,7 @@ class InterruptedTurnTest(BridgeTestCase):
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         plane.agent = SuccessfulAgent(self.session)
         for turn_id in ("t1", "t2"):
-            self.bridge.run_scene_task({"turn_id": turn_id, "scene_input": "scene1_0_2_2.json"})
+            self.bridge.run_scene_task({"turn_id": turn_id, "scene_input": "scene1_1.json"})
         messages = emitted(self.stdout)
         self.assertEqual(
             [message["event_sequence"] for message in messages],
@@ -858,7 +870,7 @@ class InterruptedTurnTest(BridgeTestCase):
             self.assertIsNone(message["runtime"]["turn_id"])
         self.assertEqual([json.loads(item["content"])["filename"] if item["role"] == "user" else item["content"]
                           for item in second["transcript"]["items"]],
-                         ["scene1_0_2_2.json", "done", "scene1_0_2_2.json", "done"])
+                         ["scene1_1.json", "done", "scene1_1.json", "done"])
         self.bridge.emit("fatal", error={"type": "TestError", "message": "failed", "details": {}})
         fatal = emitted(self.stdout)[-1]
         self.assertEqual(fatal["resume_after"], second["event_sequence"])
@@ -871,6 +883,7 @@ class InterruptedTurnTest(BridgeTestCase):
                                      has_tool_calls=False)
         self.session.finish_turn("completed")
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
+        plane.memory = MemorySpy()
         emit = self.bridge.emit
 
         def check_model_completion(type, **fields):
@@ -887,7 +900,7 @@ class InterruptedTurnTest(BridgeTestCase):
                 content="done", usage=TokenUsage(1000, 20, 1020, 800, None),
             )),
         ):
-            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
 
         message = emitted(self.stdout)[-1]
         self.assertEqual(message["type"], "scene_task_completed")
@@ -913,7 +926,7 @@ class InterruptedTurnTest(BridgeTestCase):
     def test_running_checkpoint_contains_new_user_input_and_prior_turns(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         plane.agent = SuccessfulAgent(self.session)
-        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
         previous_cursor = emitted(self.stdout)[-1]["event_sequence"]
         session = self.session
 
@@ -928,14 +941,14 @@ class InterruptedTurnTest(BridgeTestCase):
                 return AgentRunResult("done")
 
         plane.agent = StreamingAgent()
-        self.bridge.run_scene_task({"turn_id": "t2", "scene_input": "scene1_0_2_2.json"})
+        self.bridge.run_scene_task({"turn_id": "t2", "scene_input": "scene1_1.json"})
         messages = emitted(self.stdout)
         context = next(message for message in messages if message["type"] == "context_window")
         self.assertGreater(context["transcript"]["event_sequence"], previous_cursor)
         self.assertEqual(context["runtime"]["phase"], "running")
         self.assertEqual([json.loads(item["content"])["filename"] if item["role"] == "user" else item["content"]
                           for item in context["transcript"]["items"]],
-                         ["scene1_0_2_2.json", "done", "scene1_0_2_2.json"])
+                         ["scene1_1.json", "done", "scene1_1.json"])
         delta = next(message for message in messages if message["type"] == "assistant_delta")
         self.assertNotIn("transcript", delta)
         self.assertGreater(delta["event_sequence"], context["event_sequence"])
@@ -945,8 +958,8 @@ class InterruptedTurnTest(BridgeTestCase):
         text = '\ufeff{"P":[[0.6,0],[0.2,0.8],[0,0]],"v":[10,25]}'
         input_directory = self.root / "input"
         input_directory.mkdir(exist_ok=True)
-        (input_directory / "scene1_0_3_2.json").write_bytes(text.encode("utf-8"))
-        (input_directory / "scene1_1_2_2.json").write_text('{"P":[[0.1]],"v":[10,25]}', encoding="utf-8")
+        (input_directory / "scene1_1.json").write_bytes(text.encode("utf-8"))
+        (input_directory / "scene1_2.json").write_text('{"P":[[0.1]],"v":[10,25]}', encoding="utf-8")
         with (
             patch.object(plane.provider, "count_input_tokens", return_value=1),
             patch.object(
@@ -955,21 +968,21 @@ class InterruptedTurnTest(BridgeTestCase):
         ):
             self.bridge.run_scene_task({
                 "turn_id": "json",
-                "scene_input": "scene1_0_3_2.json",
+                "scene_input": "scene1_1.json",
             })
-            self.bridge.run_scene_task({"turn_id": "outside", "scene_input": "../input/scene1_0_3_2.json"})
+            self.bridge.run_scene_task({"turn_id": "outside", "scene_input": "../input/scene1_1.json"})
             self.bridge.run_scene_task({
                 "turn_id": "invalid",
-                "scene_input": "scene1_1_2_2.json",
+                "scene_input": "scene1_2.json",
             })
 
-        self.assertEqual(stream.call_count, 2)
-        request = stream.call_args_list[0].args[0]
+        stream.assert_called_once()
+        request = stream.call_args.args[0]
         user_message, = (message for message in request.messages if message.role == "user")
         self.assertIsInstance(user_message.content, str)
         features = json.loads(user_message.content)
-        self.assertEqual(set(features), {"filename", "source_path", "T", "W", "P", "V", "mode", "baseline", "initial_fast", "search", "strategies", "objective"})
-        self.assertEqual(features["filename"], "scene1_0_3_2.json")
+        self.assertEqual(set(features), {"filename", "source_path", "T", "W", "P", "V", "mode", "baseline", "objective", "prior_knowledge"})
+        self.assertEqual(features["filename"], "scene1_1.json")
         self.assertEqual(features["T"]["count"], 2)
         self.assertEqual(features["W"]["count"], 3)
         self.assertEqual(features["P"]["positive_fraction"], 0.5)
@@ -988,7 +1001,7 @@ class InterruptedTurnTest(BridgeTestCase):
         self.assertEqual(messages[-1]["turn_id"], "invalid")
         self.assertIn("must be an array of length 2", messages[-1]["error"]["message"])
         summary, = self.store.list_sessions()
-        self.assertIn("scene1_0_3_2.json", summary["input_preview"])
+        self.assertIn("scene1_1.json", summary["input_preview"])
         self.assertEqual(
             summary["started_at"],
             self.session.journal[0].timestamp_utc.isoformat().replace("+00:00", "Z"),
@@ -998,9 +1011,9 @@ class InterruptedTurnTest(BridgeTestCase):
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         input_directory = self.root / "input"
         input_directory.mkdir(exist_ok=True)
-        first = input_directory / "scene1_0_2_2.json"
+        first = input_directory / "scene1_1.json"
         first.write_text('{"P":[[0.6,0],[0.2,0.8]],"v":[10,25]}', encoding="utf-8")
-        (input_directory / "scene1_1_1_2.json").write_text(
+        (input_directory / "scene1_2.json").write_text(
             '{"P":[[0,1]],"v":[30,40]}', encoding="utf-8",
         )
         replies = iter((
@@ -1017,8 +1030,6 @@ class InterruptedTurnTest(BridgeTestCase):
         requests = []
 
         def respond(request, *_):
-            if not request.tools:
-                return LLMResponse('{"memories":[]}')
             requests.append(request)
             if len(requests) == 1:
                 first.unlink()
@@ -1028,8 +1039,8 @@ class InterruptedTurnTest(BridgeTestCase):
             patch.object(plane.provider, "count_input_tokens", return_value=1),
             patch.object(plane.provider, "stream_cancellable", side_effect=respond),
         ):
-            self.bridge.run_scene_task({"turn_id": "one", "scene_input": "scene1_0_2_2.json"})
-            self.bridge.run_scene_task({"turn_id": "two", "scene_input": "scene1_1_1_2.json"})
+            self.bridge.run_scene_task({"turn_id": "one", "scene_input": "scene1_1.json"})
+            self.bridge.run_scene_task({"turn_id": "two", "scene_input": "scene1_2.json"})
 
         self.assertEqual(len(requests), 4)
         for request in requests:
@@ -1052,6 +1063,7 @@ class InterruptedTurnTest(BridgeTestCase):
 
     def test_compression_cache_usage_is_persisted_pushed_and_restored(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
+        plane.memory = MemorySpy()
         for index in range(8):
             self.session.add_item("user", f"request {index}")
             self.session.add_item("assistant", f"answer {index}")
@@ -1079,7 +1091,7 @@ class InterruptedTurnTest(BridgeTestCase):
                 LLMResponse(content="done", usage=TokenUsage(100, 10, 110, 50, None)),
             ]),
         ):
-            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
 
         attempts = [message for message in emitted(self.stdout) if message["type"] == "compression_completed"]
         self.assertEqual(len(attempts), 2)
@@ -1104,37 +1116,35 @@ class InterruptedTurnTest(BridgeTestCase):
 
     def test_stores_a_cancelled_turn(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
-        summarize = self.enterContext(patch.object(plane.scene_memory, "summarize"))
+        memory = MemorySpy()
+        plane.memory = memory
         plane.agent = ScriptedAgent(
             self.session,
             tail=(Message(role="assistant", content="half an answer"),),
             error=KeyboardInterrupt(),
         )
-        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
 
         messages = emitted(self.stdout)
         self.assertEqual(messages[-2]["type"], "runtime_state")
         self.assertEqual(messages[-2]["phase"], "idle")
         self.assertEqual(messages[-1]["type"], "scene_task_cancelled")
-        summarize.assert_not_called()
+        self.assertEqual(memory.calls, ["begin", "discard"])
         self.assertEqual(
             [json.loads(message.content)["filename"] if message.role == "user" else message.content
              for message in self.stored_items()],
-            ["scene1_0_2_2.json", "half an answer"],
+            ["scene1_1.json", "half an answer"],
         )
 
-    def test_summarizes_scene_evidence_only_after_successful_export(self) -> None:
+    def test_reconciles_memory_only_after_a_successful_turn(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
+        memory = MemorySpy()
+        plane.memory = memory
         plane.agent = SuccessfulAgent(self.session)
-        with (
-            patch.object(plane.provider, "count_input_tokens", return_value=1),
-            patch.object(plane.provider, "stream_cancellable", return_value=LLMResponse('{"memories":[]}')),
-        ):
-            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
-        with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
-            self.assertEqual(db.execute("SELECT status FROM summary_runs").fetchone()[0], "completed")
-            self.assertEqual(db.execute("SELECT status FROM scene_runs").fetchone()[0], "completed")
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM raw_documents WHERE document_type = 'final_result'").fetchone()[0], 1)
+
+        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
+
+        self.assertEqual(memory.calls, ["begin", "reconcile"])
         messages = emitted(self.stdout)
         self.assertEqual(messages[-2]["type"], "runtime_state")
         self.assertEqual(messages[-2]["phase"], "idle")
@@ -1143,17 +1153,17 @@ class InterruptedTurnTest(BridgeTestCase):
     def test_export_failure_does_not_report_an_existing_output_as_complete(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         plane.agent = SuccessfulAgent(self.session)
-        output = self.root / "output" / "rethink" / "scene1_0_2_2.json"
+        output = self.root / "output" / "rethink" / "scene1_1.json"
         output.parent.mkdir(parents=True)
-        output.write_text('{"results": [1, 1]}', encoding="utf-8")
+        output.write_text('{"allocation": [null, null]}', encoding="utf-8")
 
         with patch("agent_runtime.scene_task_runner.atomic_write_bytes", side_effect=OSError("disk full")):
-            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
 
         terminal = emitted(self.stdout)[-1]
         self.assertEqual(terminal["type"], "scene_task_failed")
         self.assertEqual(terminal["error"]["message"], "disk full")
-        self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"results": [1, 1]})
+        self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"allocation": [None, None]})
         self.assertNotIn("output_path", terminal["task"])
         self.assertEqual(self.store.load(self.session_id).journal[-1].payload, terminal["task"])
 
@@ -1186,7 +1196,7 @@ class InterruptedTurnTest(BridgeTestCase):
                 patch.object(plane.provider, "count_input_tokens", return_value=1),
             ):
                 started = time.monotonic()
-                self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+                self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
                 self.assertLess(time.monotonic() - started, 5)
         finally:
             release.set()
@@ -1195,29 +1205,17 @@ class InterruptedTurnTest(BridgeTestCase):
         terminal = emitted(self.stdout)[-1]
         self.assertEqual(terminal["type"], "scene_task_timed_out")
         self.assertEqual(terminal["error"]["message"], "Scene task exceeded 5 seconds")
-        output = self.root / "output" / "rethink" / "scene1_0_2_2.json"
-        self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"results": [1, 2]})
-        self.assertEqual(terminal["task"]["output_path"], str(output))
-        self.assertEqual(terminal["task"]["expected_value"], 8)
-        self.assertEqual(terminal["task"]["baseline_expected_value"], 8)
+        self.assertFalse((self.root / "output").exists())
         self.assertEqual(self.store.load(self.session_id).journal[-1].payload, terminal["task"])
-        with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
-            self.assertEqual(db.execute("SELECT status, final_expected_value FROM scene_runs").fetchone(),
-                             ("timed_out", 8))
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM raw_documents WHERE document_type = 'final_result'").fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT status FROM summary_runs WHERE summary_method = 'deterministic'").fetchone()[0], "completed")
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM memories").fetchone()[0], 1)
 
     def test_baseline_config_is_reloaded_for_both_scene_modes(self) -> None:
-        message = {"turn_id": "initial", "scene_input": "scene1_0_2_2.json", "mode": "norethink"}
+        message = {"turn_id": "initial", "scene_input": "scene1_1.json", "mode": "norethink"}
         self.bridge.run_scene_task(message)
         self.assertEqual(emitted(self.stdout)[-1]["task"]["baseline_expected_value"], 8)
 
         config_path = self.root / "agent_config.json"
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        config["scene_task"] = {
-            "baseline_strategy_id": "marginal_greedy", "baseline_config_id": "reverse",
-        }
+        config["scene_task"] = {"baseline_config_id": "reverse"}
         config_path.write_text(json.dumps(config), encoding="utf-8")
         self.bridge.run_scene_task({**message, "turn_id": "baseline"})
 
@@ -1233,7 +1231,7 @@ class InterruptedTurnTest(BridgeTestCase):
         for event in completed[1:]:
             self.assertEqual(event["task"]["baseline_expected_value"], 7.5)
             output = Path(event["task"]["output_path"])
-            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"results": [1, 2]} if event["task"]["mode"] == "rethink" else {"results": [1, 1]})
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"allocation": [0, 0]})
 
     def test_memory_request_uses_the_remaining_budget_after_export(self) -> None:
         config_path = self.root / "agent_config.json"
@@ -1241,15 +1239,18 @@ class InterruptedTurnTest(BridgeTestCase):
         config["scene_task"] = {"budget_seconds": 5}
         config_path.write_text(json.dumps(config), encoding="utf-8")
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
-        output = self.root / "output" / "rethink" / "scene1_0_2_2.json"
+        output = self.root / "output" / "rethink" / "scene1_1.json"
         start = time.monotonic()
         elapsed = 0
 
         def respond(request, _text, _reasoning, check_cancelled):
             nonlocal elapsed
             if request.tools:
-                self.assertNotIn("remember", [tool.name for tool in request.tools])
-                return LLMResponse(content="Done")
+                if any(message.role == "tool" for message in request.messages):
+                    return LLMResponse(content="Done")
+                return LLMResponse(content=None, tool_calls=(ToolCall(
+                    "memory", "remember", {"kind": "fact", "content": "A fact."},
+                ),))
             self.assertTrue(output.exists())
             elapsed = 5
             check_cancelled()
@@ -1260,43 +1261,40 @@ class InterruptedTurnTest(BridgeTestCase):
             patch.object(plane.provider, "count_input_tokens", return_value=1),
             patch.object(plane.provider, "stream_cancellable", side_effect=respond),
         ):
-            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+            self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
 
         terminal = emitted(self.stdout)[-1]
         self.assertEqual(terminal["type"], "scene_task_completed")
-        self.assertEqual(terminal["runtime"]["runtime_warnings"], [])
-        self.assertEqual(terminal["task"]["experience"]["status"], "completed")
+        self.assertEqual(terminal["runtime"]["runtime_warnings"], [
+            "Scene task budget expired during long-term memory update",
+        ])
         memory_call, = [event for event in self.session.journal if event.event_type == "memory_completed"]
         self.assertEqual(memory_call.payload["status"], "cancelled")
-        with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM memories").fetchone()[0], 1)
-            self.assertEqual(dict(db.execute("SELECT summary_method, status FROM summary_runs")),
-                             {"llm_extended": "failed", "deterministic": "completed"})
+        self.assertEqual(plane.memory.store.load(self.session_id), MemoryDocument())
 
-    def test_failed_reflection_delivers_and_archives_evidence(self) -> None:
+    def test_discards_memory_candidates_when_a_turn_fails(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
-        summarize = self.enterContext(patch.object(plane.scene_memory, "summarize", return_value=SummaryResult("completed", "t1")))
+        memory = MemorySpy()
+        plane.memory = memory
         plane.agent = FailingAgent(self.session)
 
-        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+        self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_1.json"})
 
-        summarize.assert_called_once()
-        with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
-            self.assertEqual(db.execute("SELECT status FROM scene_runs").fetchone()[0], "completed")
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM raw_documents WHERE document_type = 'error'").fetchone()[0], 1)
+        self.assertEqual(memory.calls, ["begin", "discard"])
 
     def test_memory_warning_is_published_with_turn_completion(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         plane.agent = SuccessfulAgent(self.session)
+        plane.memory = MemorySpy()
         start = len(emitted(self.stdout))
 
-        with patch.object(plane.scene_memory, "summarize", return_value=SummaryResult("failed", "task", error="write failed")):
-            self.bridge.run_scene_task({"turn_id": "memory-warning", "scene_input": "scene1_0_2_2.json"})
+        with patch.object(plane.memory, "reconcile_pending", side_effect=OSError("write failed")):
+            self.bridge.run_scene_task({"turn_id": "memory-warning", "scene_input": "scene1_1.json"})
 
         messages = emitted(self.stdout)[start:]
         phases = [message for message in messages if message["type"] == "runtime_state"]
-        self.assertEqual([message["phase"] for message in phases], ["running", "running", "idle"])
-        warnings = ["Scene experience summary failed: write failed"]
+        self.assertEqual([message["phase"] for message in phases], ["running", "idle"])
+        warnings = ["Long-term memory update failed: write failed"]
         self.assertEqual(phases[-1]["runtime_warnings"], warnings)
         self.assertIsNone(phases[-1]["turn_id"])
         self.assertEqual(messages[-1]["type"], "scene_task_completed")
@@ -1314,12 +1312,12 @@ class InterruptedTurnTest(BridgeTestCase):
         self.assertEqual(messages[-2]["type"], "runtime_state")
         self.assertEqual(messages[-2]["phase"], "idle")
         failure = messages[-1]
-        self.assertEqual(failure["type"], "scene_task_completed")
-        self.assertEqual(failure["task"]["reflection"]["error"]["type"], "ValueError")
+        self.assertEqual(failure["type"], "scene_task_failed")
+        self.assertEqual(failure["error"]["type"], "ValueError")
         self.assertEqual(
             [json.loads(message.content)["filename"] if message.role == "user" else message.content
              for message in self.stored_items()],
-            ["scene1_0_2_2.json"],
+            ["scene1_1.json"],
         )
 
     def test_journal_records_a_turn_that_produced_nothing(self) -> None:
@@ -1329,8 +1327,8 @@ class InterruptedTurnTest(BridgeTestCase):
         self.assertEqual(messages[-2]["type"], "runtime_state")
         self.assertEqual(messages[-2]["phase"], "idle")
         failure = messages[-1]
-        self.assertEqual(failure["type"], "scene_task_completed")
-        self.assertEqual(failure["task"]["reflection"]["error"]["type"], "ValueError")
+        self.assertEqual(failure["type"], "scene_task_failed")
+        self.assertEqual(failure["error"]["type"], "ValueError")
         # The failed turn is a fact even though it produced no messages.
         self.assertEqual(self.stored_items(), [])
         self.assertTrue(self.store.has_journal(self.session_id))
@@ -1474,7 +1472,7 @@ class InterruptedTurnTest(BridgeTestCase):
         self.assertEqual(
             [json.loads(message.content)["filename"] if message.role == "user" else message.content
              for message in self.stored_items()],
-            ["scene1_0_2_2.json"],
+            ["scene1_1.json"],
         )
 
 
@@ -1500,7 +1498,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         with patch.object(plane.jobs, "close", wraps=plane.jobs.close) as close_jobs:
             with patch.object(tui, "read_message", side_effect=[
                 opening, {"type": "load_session"},
-                {"type": "scene_task_start", "turn_id": "continued", "scene_input": "scene1_0_2_2.json"}, None,
+                {"type": "scene_task_start", "turn_id": "continued", "scene_input": "scene1_1.json"}, None,
             ]):
                 tui.serve()
             close_jobs.assert_not_called()
@@ -1513,7 +1511,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual(emitted(output)[-1]["type"], "scene_task_completed")
         items = tui.host.sessions.store.load("tui-session").items
         self.assertEqual([items[0].content, json.loads(items[1].content)["filename"], items[2].content],
-                         ["TUI history", "scene1_0_2_2.json", "done"])
+                         ["TUI history", "scene1_1.json", "done"])
         self.assertEqual([item.content for item in gui.host.sessions.store.load("gui-session").items], ["GUI history"])
         for session_id in ("gui-session", "tui-session"):
             with self.assertRaises(SessionInUseError):
@@ -1710,7 +1708,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
         self.assertEqual(emitted(stdout)[-1]["phase"], "inactive")
 
-    def test_compression_and_scene_summary_use_selected_model(self) -> None:
+    def test_compression_and_memory_use_selected_model(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
         bridge, _ = self.make_bridge([], root)
@@ -1729,7 +1727,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertIs(plane.agent._provider, plane.provider)
         self.assertIs(plane.agent._context._provider, plane.provider)
         self.assertEqual(plane.agent._context.limits.compression_threshold, 825)
-        self.assertIs(plane.scene_memory.provider, plane.provider)
+        self.assertIs(plane.memory.reconciler._provider, plane.provider)
 
         session = bridge.host.sessions.session
         for index in range(8):
@@ -1742,6 +1740,15 @@ class BridgeSessionOpenTest(BridgeTestCase):
             ),
         ):
             plane.agent._context.archive(plane.agent._context.build_request(plane.agent._tools.definitions))
+        plane.memory.remember(MemoryCandidate("fact", "A fact."))
+        with patch.object(
+            plane.provider, "stream_cancellable",
+            return_value=LLMResponse(
+                content='{"entries":[{"kind":"fact","content":"A fact."}]}',
+                usage=TokenUsage(12, 6, 18, 0, None),
+            ),
+        ):
+            plane.memory.reconcile_pending()
         stored = bridge.host.sessions.store.load(session.session_id)
         calls = [event for event in stored.journal
                  if event.event_type in {"compression_completed", "memory_completed"}]
@@ -1749,10 +1756,15 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual([(event.event_type, r["scope"], r["model"], r["status"])
                           for event, r in zip(calls, records)], [
             ("compression_completed", None, "openai/second", "completed"),
+            ("memory_completed", "run", "openai/second", "completed"),
         ])
         self.assertEqual(records[0]["usage"], {
             "input_tokens": 50, "output_tokens": 8, "total_tokens": 58,
             "cache_read_tokens": 30, "cache_write_tokens": 10,
+        })
+        self.assertEqual(records[1]["usage"], {
+            "input_tokens": 12, "output_tokens": 6, "total_tokens": 18,
+            "cache_read_tokens": 0, "cache_write_tokens": None,
         })
         self.assertEqual(session.cache_usage, CacheUsage(50, 30))
         self.assertEqual(stored.cache_usage, CacheUsage(50, 30))
@@ -1760,24 +1772,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual(len(compression), 1)
         self.assertEqual(compression[0].payload["usage"], records[0]["usage"])
 
-    def test_scene_summary_output_limit_is_independent_and_reloaded(self) -> None:
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        bridge, _ = self.make_bridge([], root)
-        bridge.open_session(open_session_message(root))
-        config_path = root / "agent_config.json"
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        config["max_generation_tokens"] = 123
-        config_path.write_text(json.dumps(config), encoding="utf-8")
-        plane = bridge.host.planes.ensure(bridge.host.sessions)
-        self.assertEqual(plane.scene_memory.max_generation_tokens, min(2048, plane.provider.max_context_tokens // 4))
-        self.assertEqual(plane.scene_memory.output_reserve_tokens, plane.agent_config.output_reserve_tokens)
-        for limit in (512, None):
-            config["memory"] = {"max_generation_tokens": limit}
-            config_path.write_text(json.dumps(config), encoding="utf-8")
-            plane = bridge.host.planes.ensure(bridge.host.sessions)
-            self.assertEqual(plane.scene_memory.max_generation_tokens, min(limit or 2048, plane.provider.max_context_tokens // 4))
-
-    def test_subagent_compression_is_logged_in_own_session(self) -> None:
+    def test_subagent_compression_and_memory_are_logged_in_own_session(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
         bridge, _ = self.make_bridge([], root)
@@ -1791,7 +1786,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 "subagent_roles": {
                     "researcher": {
                         "description": "Reads files.",
-                        "tools": {"list_directory": True},
+                        "tools": {},
                     },
                 },
             },
@@ -1812,12 +1807,17 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertIs(provider, plane.provider)
         responses = [
             LLMResponse(content=None, tool_calls=(
-                ToolCall("child-call", "list_directory", {"path": "."}),
+                ToolCall("child-call", "remember", {
+                    "kind": "fact", "content": "A durable fact.",
+                }),
             )),
             LLMResponse(content="- [durable] Inspected the directory.",
                         usage=TokenUsage(500, 10, 510, 450, None)),
             LLMResponse(content="Finished inspection.",
                         usage=TokenUsage(100, 10, 110, 50, None)),
+            LLMResponse(content=json.dumps({"entries": [
+                {"kind": "fact", "content": "A durable fact."},
+            ]}), usage=TokenUsage(1000, 10, 1010, 0, None)),
         ]
         with (
             patch.object(
@@ -1842,15 +1842,23 @@ class BridgeSessionOpenTest(BridgeTestCase):
         calls = [event for event in child.journal
                  if event.event_type in {"compression_completed", "memory_completed"}]
         records = [event.payload for event in calls]
-        self.assertEqual(len(records), 1)
+        self.assertEqual(len(records), 2)
         self.assertEqual(
             (calls[0].event_type, records[0]["model"], records[0]["status"]),
             ("compression_completed", "openai/second", "completed"),
+        )
+        self.assertEqual(
+            (calls[1].event_type, records[1]["scope"], records[1]["model"], records[1]["status"]),
+            ("memory_completed", "run", "openai/second", "completed"),
         )
         self.assertFalse(any(event.event_type in {"compression_completed", "memory_completed"}
                              for event in parent_session.journal))
         self.assertEqual(child.cache_usage, CacheUsage(600, 500))
         self.assertIsNone(parent_session.cache_usage)
+        self.assertEqual(
+            plane.memory.store.load(plane.memory.run_id).facts,
+            ("A durable fact.",),
+        )
 
     def test_applies_provider_request_policy_to_shared_provider(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -1913,7 +1921,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 "providers": {
                     "first": {
                         "model": "openai/first",
-                        "api_key": "${MISSING_RADE_TEST_KEY}",
+                        "key": "${MISSING_RADE_TEST_KEY}",
                     }
                 },
             },
@@ -1957,36 +1965,6 @@ class BridgeSessionOpenTest(BridgeTestCase):
         with self.assertRaisesRegex(ValueError, "not configured"):
             self.started_model(provider="unknown")
 
-    def test_skill_and_plan_access_follow_config_across_reassembly(self) -> None:
-        from tests.skill_fixtures import write_skill
-
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        write_skill(root / "skills", "demo", name="switch-test-skill")
-        bridge, _ = self.make_bridge([], root)
-        for settings in ({}, {"read_skill": False, "update_plan": False},
-                         {"read_skill": True, "update_plan": True},
-                         {"read_skill": False, "update_plan": False}):
-            with self.subTest(settings=settings):
-                bridge.open_session(open_session_message(root, agent_config={
-                    "max_same_tool_calls": 5,
-                    "output_reserve_tokens": 100,
-                    "main_agent": {"tools": settings},
-                }, session_id=bridge.host.sessions.session.session_id
-                   if bridge.host.sessions.session else None))
-                plane = bridge.host.planes.ensure(bridge.host.sessions)
-                tools = plane.agent._tools
-                names = {item.name for item in tools.definitions}
-                for name in ("read_skill", "update_plan"):
-                    enabled = settings.get(name, False)
-                    self.assertEqual(name in names, enabled)
-                    if not enabled:
-                        result = tools.execute(ToolCall("disabled", name, {}))
-                        self.assertEqual(result.error.type, "tool_not_found")
-                self.assertEqual(
-                    "switch-test-skill" in plane.agent._context._system_prompt,
-                    settings.get("read_skill", False),
-                )
-
     def test_registers_discovered_skills_and_their_read_tool(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
@@ -2002,11 +1980,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
         bridge, _ = self.make_bridge([], root)
 
-        bridge.open_session(open_session_message(root, agent_config={
-            "max_same_tool_calls": 5,
-            "output_reserve_tokens": 100,
-            "main_agent": {"tools": {"read_skill": True}},
-        }))
+        bridge.open_session(open_session_message(root))
         plane = bridge.host.planes.ensure(bridge.host.sessions)
 
         names = [item.name for item in plane.agent._tools.definitions]
@@ -2090,11 +2064,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
         bridge, _ = self.make_bridge([], root)
 
-        bridge.open_session(open_session_message(root, agent_config={
-            "max_same_tool_calls": 5,
-            "output_reserve_tokens": 100,
-            "main_agent": {"tools": {"read_skill": True}},
-        }))
+        bridge.open_session(open_session_message(root))
         plane = bridge.host.planes.ensure(bridge.host.sessions)
 
         skills = plane.agent._execution_context.skills
@@ -2285,10 +2255,12 @@ class BridgeSessionOpenTest(BridgeTestCase):
 
         request = plane.agent._context.build_request()
         prompt = request.system_prompt
+        runtime_context = request.messages[0].content
 
         self.assertTrue(prompt.startswith("Custom runtime prompt"))
         self.assertNotIn(str(plane.files.path), prompt)
-        self.assertEqual(request.messages, ())
+        self.assertNotIn("## Long-term Memory", prompt)
+        self.assertIn("## Long-term Memory", runtime_context)
 
     def test_injects_runtime_instructions_without_persisting_them(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -2333,6 +2305,40 @@ class BridgeSessionOpenTest(BridgeTestCase):
             "first rule", second_plane.agent._context._system_prompt
         )
 
+    def test_memory_changes_are_loaded_by_the_next_runtime(self) -> None:
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(directory)
+        bridge, _ = self.make_bridge([], root)
+        bridge.open_session(open_session_message(root))
+        first_plane = bridge.host.planes.ensure(bridge.host.sessions)
+        store = MemoryStore(root / "runs")
+        store.write(
+            bridge.host.sessions.session.session_id,
+            MemoryDocument(preferences=("Prefer concise responses.",)),
+        )
+        (root / "MEMORY.md").write_text(
+            "# RADE Global Memory\n\n## Facts\n- Legacy shared fact.\n",
+            encoding="utf-8",
+        )
+
+        second_plane = bridge.host.planes.ensure(bridge.host.sessions)
+
+        self.assertIs(second_plane, first_plane)
+        self.assertNotIn(
+            "Prefer concise responses.",
+            second_plane.agent._context._system_prompt,
+        )
+
+        bridge.host.planes.close()
+        third_plane = bridge.host.planes.ensure(bridge.host.sessions)
+
+        self.assertIsNot(third_plane, first_plane)
+        request = third_plane.agent._context.build_request()
+        self.assertNotIn("Prefer concise responses.", request.system_prompt)
+        runtime_context = request.messages[0].content
+        self.assertIn("Prefer concise responses.", runtime_context)
+        self.assertNotIn("Legacy shared fact.", runtime_context)
+        self.assertIn("current request has highest priority", runtime_context)
 
     def test_rebuilds_the_execution_plane_when_agent_config_changes(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -2403,7 +2409,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
             "providers": {
                 "first": {
                     "model": "openai/first",
-                    "api_key": "${FIRST_KEY}",
+                    "key": "${FIRST_KEY}",
                     "max_context_tokens": 1000,
                 }
             },
@@ -2505,11 +2511,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
         bridge, stdout = self.make_bridge([], root)
 
-        bridge.open_session(open_session_message(root, agent_config={
-            "max_same_tool_calls": 5,
-            "output_reserve_tokens": 100,
-            "main_agent": {"tools": {"read_skill": True}},
-        }))
+        bridge.open_session(open_session_message(root))
         plane = bridge.host.planes.ensure(bridge.host.sessions)
 
         runtime_state = emitted(stdout)[-1]
@@ -2717,7 +2719,7 @@ class SubagentRoleStartTest(BridgeTestCase):
 
         self.assertEqual(
             [definition.name for definition in plane.agent._tools.definitions],
-            [],
+            ["update_plan", "remember", "strategy_list", "experiment_get"],
         )
 
     def test_runtime_tools_are_registered_only_for_the_main_agent(self) -> None:
@@ -2729,7 +2731,7 @@ class SubagentRoleStartTest(BridgeTestCase):
                 agent_config={
                     "max_same_tool_calls": 5,
                     "output_reserve_tokens": 100,
-                    "main_agent": {"tools": {"subagent": True, "job_control": True, "update_plan": True}},
+                    "main_agent": {"tools": {"subagent": True, "job_control": True}},
                     "subagent_roles": {
                         "researcher": {
                             "description": "Reads.",

@@ -1,4 +1,4 @@
-# Public Bridge protocol, major 11
+# Public Bridge protocol, major 10
 
 This is the local client API for third-party frontends. Install `rade-agent`,
 start **`RADE-bridge`** as a child process, and exchange UTF-8 newline-delimited
@@ -25,15 +25,7 @@ the persisted outcome of validation and export. Agent turns are internal to the
 task. `scene_task_start` accepts the optional `mode` field with `rethink` and
 `norethink`. The default is `rethink`.
 
-Protocol 11 separates allocation delivery from experience extraction. `task.elapsed_seconds`
-includes archival and extraction; `task.solving_elapsed_seconds` stops at allocation delivery.
-`task.experience` reports processing, completed, empty, failed, skipped or cancelled,
-with memory IDs, extraction duration and an optional error. Extraction failure does not
-change an already delivered allocation. These fields persist in the Session journal and
-are restored in runtime snapshots. A running snapshot can show a delivered allocation
-while experience extraction is still processing.
-
-Every `session_ready` advertises `protocol_version: 11`. Clients must check this
+Every `session_ready` advertises `protocol_version: 10`. Clients must check this
 before using the session. A breaking change to documented public fields or
 semantics increments this major and is recorded in this document. Additive fields
 and event kinds may appear within a major; ignore unknown fields/events. This is
@@ -46,7 +38,7 @@ an explicit channel, except process startup, fatal transport errors and shutdown
 
 The process initializes configuration and warms the default provider SDK, tokenizer
 and TLS trust context once, without resolving credentials or calling a model. It
-then emits `{"type":"bridge_ready","protocol_version":11}`. A host can start this
+then emits `{"type":"bridge_ready","protocol_version":10}`. A host can start this
 process during application startup and keep it alive across session creation.
 
 Create a channel by sending its first command:
@@ -216,14 +208,13 @@ can be absent from that list.
 Session summaries include `session_id`, `input_preview` (a preview of the first
 user input), and `started_at` (the first run time in UTC).
 
-For a contest scene, send `scene_input: "scene1_0_2_2.json"`. Runtime reads the UTF-8
+For a contest scene, send `scene_input: "scene1_1.json"`. Runtime reads the UTF-8
 file from `input/` relative to the Bridge process working directory. Filenames
-follow `scene<S>_<I>_<N>_<M>.json`, with `S` in 1–2, `I` in 0–4, and positive
-`N`/`M` for processing units and tasks. Runtime validates the matrix dimensions
-against the filename, validates `P` and `v`, and derives processing units from
-the rows of `P` and tasks from its columns. The recorded input contains the
-extracted `T`, `W`, `P`, and `V` features, the mode, and a run-relative
-`source_path`. An invalid scene or mode fails the task before execution.
+follow `scene<S>_<I>.json`, with `S` in 1–2 and `I` in 1–5. Runtime validates
+`P` and `v` and derives processing units from the rows of `P` and tasks from
+its columns. The recorded input contains the extracted `T`, `W`, `P`, and `V`
+features, the mode, and a run-relative `source_path`. An invalid scene or mode
+fails the task before execution.
 
 - `norethink` runs the baseline solver and exports its allocation. The Agent
   and knowledge tools are inactive, and the terminal event has `usage: null`.
@@ -233,17 +224,6 @@ extracted `T`, `W`, `P`, and `V` features, the mode, and a run-relative
 
 Runtime writes `output/<mode>/<scene_input>` and records the task result in the Session journal.
 The latest task is available as `runtime_state.scene_task` after reopening.
-
-When the scene budget expires, Runtime stops active work, revalidates this task's
-completed experiment allocations and exports the one with the highest expected
-value, including the baseline. It then persists and emits `scene_task_timed_out`.
-An exported timeout result carries `task.output_path`, `expected_value` and
-`experiment_id`, plus baseline metadata when available; its status stays
-`timed_out`. The result and timeout error are both archived. Unfinished solvers do
-not supply intermediate allocations. If no valid allocation exists, the timeout
-has no output path and `error.details.result_error` describes the missing result.
-An export failure produces `scene_task_failed` without an output path. User
-cancellation produces `scene_task_cancelled` and does not export a result.
 
 Candidates have `P[i][j] > 0`. The `T` and `W` features count tasks or
 units without candidates and summarize candidate counts across tasks or units,
@@ -367,9 +347,9 @@ Forced termination cannot guarantee completed persistence.
 
 ```text
 spawn RADE-bridge (pipes)
-receive bridge_ready; check protocol_version == 11
+receive bridge_ready; check protocol_version == 10
 send channel_command(chat-1, open_session)
-receive channel_event(chat-1, session_ready); check protocol_version == 11; apply checkpoint
+receive channel_event(chat-1, session_ready); check protocol_version == 10; apply checkpoint
 receive channel_event(chat-1, runtime_state); apply snapshot
 send channel_command(chat-1, scene_task_start) with a fresh turn_id
 receive/render events

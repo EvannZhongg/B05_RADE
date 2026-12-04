@@ -180,7 +180,7 @@ class BridgeProcess:
         raise AssertionError(f"Timed out waiting for {wanted}")
 
     def turn(self):
-        self.send(type="scene_task_start", turn_id="review", scene_input="scene1_0_1_1.json")
+        self.send(type="scene_task_start", turn_id="review", scene_input="scene1_1.json")
         return self.until("scene_task_completed")
 
     def close(self):
@@ -271,7 +271,7 @@ class BridgeIntegrationTest(unittest.TestCase):
         self.project = Path(self.enterContext(tempfile.TemporaryDirectory()))
         inputs = self.project / "input"
         inputs.mkdir()
-        self.json_file(inputs / "scene1_0_1_1.json", {"P": [[0.8]], "v": [10]})
+        self.json_file(inputs / "scene1_1.json", {"P": [[0.8]], "v": [10]})
         self.config = self.project / ".RADE"
         self.plugin = self.config / "plugins" / "repo-review-kit"
         shutil.copytree(ROOT, self.plugin, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__"))
@@ -298,15 +298,15 @@ class BridgeIntegrationTest(unittest.TestCase):
         thread.start()
         self.addCleanup(self.http.server_close)
         self.addCleanup(self.http.shutdown)
-        providers = {"main": {"model": "gpt-4", "api": "chat_completions", "api_key": "local-test",
-                            "base_url": f"http://127.0.0.1:{self.http.server_port}/v1", "max_context_tokens": 128000}}
+        providers = {"main": {"model": "gpt-4", "api": "chat_completions", "key": "local-test",
+                            "url": f"http://127.0.0.1:{self.http.server_port}/v1", "max_context_tokens": 128000}}
         self.json_file(self.config / "provider_config.json", {
             "main_agent": {"provider": "main"}, "providers": providers,
         })
         self.json_file(self.config / "agent_config.json", {
             "max_same_tool_calls": 5, "output_reserve_tokens": 1000, "workspace_instruction_files": [],
             "provider": {"request_timeout_seconds": 15, "max_retries": 0},
-            "memory": {"enabled": False}, "main_agent": {"tools": {"subagent": True, "write_file": True, "read_skill": True}}, "mcp": {"enabled": True},
+            "memory": {"enabled": False}, "main_agent": {"tools": {"subagent": True, "write_file": True}}, "mcp": {"enabled": True},
         })
         prompts = self.config / "prompts"
         prompts.mkdir()
@@ -372,7 +372,8 @@ class BridgeIntegrationTest(unittest.TestCase):
         names = {tool["function"]["name"] for tool in self.http.requests[0].get("tools", [])}
         self.assertFalse(any(name.startswith("mcp__repo-review-kit_") for name in names))
         self.assertNotIn("subagent", names)
-        self.assertNotIn("read_skill", names)
+        skill_tool = next(tool["function"] for tool in self.http.requests[0]["tools"] if tool["function"]["name"] == "read_skill")
+        self.assertEqual(skill_tool["parameters"]["properties"]["name"]["enum"], ["plugin-creator", "skill-creator"])
         self.assertFalse(any(
             message["type"] == "mcp_server_status"
             and message["server"].startswith("repo-review-kit:")
@@ -386,10 +387,10 @@ class BridgeIntegrationTest(unittest.TestCase):
         directory.mkdir()
         self.json_file(directory / "hookify.input.json", {
             "name": "block-input", "event": "InputSubmitted", "action": "block",
-            "conditions": [{"field": "input.text", "operator": "contains", "value": "scene1_0_1_1.json"}],
+            "conditions": [{"field": "input.text", "operator": "contains", "value": "scene1_1.json"}],
             "message": "Input rejected by project rule.",
         })
-        bridge.send(type="scene_task_start", turn_id="blocked", scene_input="scene1_0_1_1.json")
+        bridge.send(type="scene_task_start", turn_id="blocked", scene_input="scene1_1.json")
         failed = bridge.until("scene_task_failed")
         self.assertEqual(failed["error"]["type"], "HookRejectedError", failed)
         self.assertEqual(self.http.requests, [])
@@ -402,7 +403,7 @@ class BridgeIntegrationTest(unittest.TestCase):
         self.assertEqual((self.workspace / ".env").read_text(), "first")
         self.install_rule("block-sensitive-file.json")
         self.http.scripts["gpt-4"] = [call("write_file", path=".env", content="second", overwrite=True), "Blocked."]
-        bridge.send(type="scene_task_start", turn_id="protected", scene_input="scene1_0_1_1.json")
+        bridge.send(type="scene_task_start", turn_id="protected", scene_input="scene1_1.json")
         bridge.until("scene_task_completed")
         self.assertEqual((self.workspace / ".env").read_text(), "first")
         self.assertTrue(any(message["type"] == "tool_result" and (message.get("error") or {}).get("type") == "HookDenied" for message in bridge.messages))

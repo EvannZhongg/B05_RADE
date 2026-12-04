@@ -1,14 +1,19 @@
 """Expose the active contest scene's statistics through the Tool Catalog."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from agent_core.tools import JSONValue, Tool, ToolDefinition, ToolExecutionContext
 from rade_tasks.knowledge import KnowledgeService
 
 from .experiments import ExperimentRunner
 from .scene_input import SceneInput
-from .scene_search import SceneSearch
+
+if TYPE_CHECKING:
+    from .graph_integration import GraphIntegration
+    from .knowledge_usage_trace import KnowledgeUsageTrace
 
 
 @dataclass(frozen=True)
@@ -17,8 +22,9 @@ class SceneToolContext(ToolExecutionContext):
     deadline: float | None = None
     experiments: ExperimentRunner | None = None
     knowledge: KnowledgeService | None = None
-    baseline_experiment_id: str | None = None
-    search: SceneSearch | None = None
+    knowledge_query_enabled: bool = True
+    graph: GraphIntegration | None = None
+    usage_trace: KnowledgeUsageTrace | None = None
 
 
 class QuerySceneTool(Tool):
@@ -37,7 +43,7 @@ class QuerySceneTool(Tool):
                 "The user message already contains the basic scene summary. "
                 "Use the candidate histograms to count tasks or workers by the "
                 "number of positive-probability entries, including zero candidates. "
-                "Use task or worker with an index for summary statistics of one column or row of P."
+                "Use task or worker with an index to inspect one column or row of P."
             ),
             parameters={
                 "type": "object",

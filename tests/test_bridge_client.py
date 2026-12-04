@@ -100,15 +100,16 @@ class ExternalBridgeClientTest(unittest.TestCase):
         source = cls.root / "source"
         source.mkdir()
         shutil.copyfile(ROOT / "pyproject.toml", source / "pyproject.toml")
-        for directory in ("agent_core", "agent_runtime", "interfaces", "rade_tasks"):
+        for directory in ("agent_core", "agent_runtime", "interfaces", "rade_tasks", "rade_memory"):
             shutil.copytree(
                 ROOT / directory, source / directory,
                 ignore=shutil.ignore_patterns("node_modules", "__pycache__", ".DS_Store"),
             )
 
         def run(args, cwd=source):
+            # pip and npm may mix locale-encoded diagnostics on Windows.
             result = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
-                                    encoding="utf-8", timeout=120, env={
+                                    encoding="utf-8", errors="replace", timeout=120, env={
                                         **os.environ,
                                         "PATH": str(ROOT / "node_modules/.bin") + os.pathsep + os.environ["PATH"],
                                     })
@@ -138,7 +139,7 @@ class ExternalBridgeClientTest(unittest.TestCase):
         shutil.copyfile(ROOT / "tests/bridge_client/multiplex.mjs", cls.external / "multiplex.mjs")
 
     def setUp(self):
-        for filename in ("scene1_0_2_2.json", "scene1_1_2_2.json", "scene1_2_2_2.json", "scene1_0_3_2.json"):
+        for filename in ("scene1_1.json", "scene1_2.json", "scene1_3.json"):
             (self.external / "input" / filename).unlink(missing_ok=True)
         self.config = self.external / ".RADE"
         if self.config.exists():
@@ -159,7 +160,7 @@ class ExternalBridgeClientTest(unittest.TestCase):
     def open(self, peer, session_id=None):
         peer.send({"type": "open_session", "session_id": session_id})
         ready = peer.until("session_ready")
-        self.assertEqual(ready["protocol_version"], 11)
+        self.assertEqual(ready["protocol_version"], 10)
         self.assertEqual(peer.until("runtime_state")["phase"], "inactive")
         return ready
 
@@ -179,7 +180,8 @@ counts = [OpenAIProvider(model).count_input_tokens(LLMRequest('Hello 世界', ()
 assert 'litellm' not in sys.modules
 print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': counts}))
 """],
-            cwd=self.external, env=self.env, capture_output=True, text=True, timeout=15,
+            cwd=self.external, env=self.env, capture_output=True, text=True,
+            encoding="utf-8", timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
@@ -190,7 +192,8 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
         # Verify imports resolve to the wheel, rather than an editable checkout.
         imported = subprocess.run(
             [sys.executable, "-c", "import interfaces; print(interfaces.__file__)"],
-            cwd=self.external, env=self.env, capture_output=True, text=True, timeout=10,
+            cwd=self.external, env=self.env, capture_output=True, text=True,
+            encoding="utf-8", timeout=10,
         )
         self.assertEqual(imported.returncode, 0, imported.stderr)
         self.assertTrue(Path(imported.stdout.strip()).is_relative_to(self.site))
@@ -273,8 +276,8 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
         provider = json.loads(provider_path.read_text(encoding="utf-8"))
         provider["main_agent"] = {"provider": "fixture"}
         provider["providers"] = {"fixture": {
-            "model": "gpt-4o", "base_url": f"http://127.0.0.1:{server.server_port}/v1",
-            "api_key": "fixture-key", "api": "responses", "max_context_tokens": 128000,
+            "model": "gpt-4o", "url": f"http://127.0.0.1:{server.server_port}/v1",
+            "key": "fixture-key", "api": "responses", "max_context_tokens": 128000,
         }}
         provider_path.write_text(json.dumps(provider), encoding="utf-8")
         agent_path = config / "agent_config.json"
@@ -333,7 +336,7 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
                     self.wfile.flush()
 
                 try:
-                    if text == "scene1_0_2_2.json":
+                    if text == "scene1_1.json":
                         chunk("waiting")
                         released.wait(30)
                     chunk("reply:" + text, "stop")
@@ -350,8 +353,8 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
         (config / "provider_config.json").write_text(json.dumps({
             "main_agent": {"provider": "fixture"},
             "providers": {"fixture": {
-                "model": "gpt-5", "api": "chat_completions", "api_key": "fixture-key",
-                "base_url": f"http://127.0.0.1:{http.server_port}/v1",
+                "model": "gpt-5", "api": "chat_completions", "key": "fixture-key",
+                "url": f"http://127.0.0.1:{http.server_port}/v1",
             }},
         }), encoding="utf-8")
         path = config / "agent_config.json"
@@ -368,7 +371,7 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(json.loads(result.stdout)["reused_process"])
-            self.assertEqual(requests, ["scene1_0_2_2.json", "scene1_1_2_2.json", "scene1_2_2_2.json"])
+            self.assertEqual(requests, ["scene1_1.json", "scene1_2.json", "scene1_3.json"])
         finally:
             released.set()
             http.shutdown()

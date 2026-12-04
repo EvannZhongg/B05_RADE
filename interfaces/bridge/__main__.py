@@ -27,8 +27,6 @@ def _claim_stdout() -> TextIO:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="RADE-bridge")
     parser.add_argument("--config-directory", type=Path, default=None)
-    parser.add_argument("--input-directory", type=Path, default=None)
-    parser.add_argument("--output-directory", type=Path, default=None)
     args = parser.parse_args(argv)
     # Node writes the protocol as UTF-8.  On Windows Python may inherit a
     # locale-specific (for example GBK) stdin encoding, which corrupts
@@ -48,10 +46,7 @@ def main(argv: list[str] | None = None) -> None:
         initialize_config_directory(directory)
         from .server import BridgeServer
 
-        bridge = BridgeServer(
-            sys.stdin, protocol_out, config_directory=directory,
-            input_directory=args.input_directory, output_directory=args.output_directory,
-        )
+        bridge = BridgeServer(sys.stdin, protocol_out, config_directory=directory)
         bridge.serve()
     except KeyboardInterrupt:
         return

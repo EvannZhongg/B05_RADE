@@ -59,10 +59,6 @@ class UpdatePlanTool(Tool):
                                 },
                             },
                             "required": ["id", "title", "status"],
-                            "allOf": [{
-                                "if": {"properties": {"status": {"enum": ["pending", "in_progress"]}}},
-                                "then": {"not": {"required": ["outcome"]}},
-                            }],
                             "additionalProperties": False,
                         },
                     },

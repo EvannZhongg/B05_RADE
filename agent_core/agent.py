@@ -17,6 +17,7 @@ from .tool_batch import ToolBatchExecutor
 from .tools import ToolCall, ToolExecutionContext, ToolResult, ToolSet
 from .turn_control import AgentCancelled, TurnControl, UserSteer
 from .loop_policy import ToolCallRepetitionGuard, TurnContinuationPolicy
+from .memory import MemoryDocument
 from .usage import CacheUsage, TokenUsage
 from .hooks import (
     HookCompletedEvent, HookRejectedError, append_hook_feedback, turn_execution_summary,
@@ -150,6 +151,7 @@ class Agent:
         tools: ToolSet,
         context: ToolExecutionContext,
         now: Callable[[], datetime] | None = None,
+        memory_context: MemoryDocument | None = None,
     ) -> None:
         self._provider = provider
         self._session = session
@@ -168,6 +170,7 @@ class Agent:
             session=session,
             system_prompt=system_prompt,
             consolidator_prompt=consolidator_prompt,
+            memory_context=memory_context,
             jobs=context.jobs,
             config=config,
         )
@@ -185,7 +188,6 @@ class Agent:
         input_source: str = "user",
         *,
         tools: ToolSet | None = None,
-        runtime_context: Callable[[], str] | None = None,
     ) -> AgentRunResult:
         try:
             result = self._run(
@@ -195,7 +197,6 @@ class Agent:
                 turn_control,
                 input_source,
                 self._tools if tools is None else tools,
-                runtime_context,
             )
         except (KeyboardInterrupt, AgentCancelled):
             self._cancel_jobs(self._session.current_turn_id)
@@ -230,7 +231,6 @@ class Agent:
         turn_control: TurnControl | None,
         input_source: str,
         tools: ToolSet,
-        runtime_context: Callable[[], str] | None,
     ) -> AgentRunResult:
         turn_id = self._session.begin_turn(turn_id)
         tool_batch_executor = ToolBatchExecutor(
@@ -279,9 +279,7 @@ class Agent:
         while True:
             continuation.raise_if_cancelled()
             continuation.apply_jobs()
-            request = self._context.build_request(
-                tools.definitions, runtime_context=runtime_context() if runtime_context else None,
-            )
+            request = self._context.build_request(tools.definitions)
             token_estimate = self._context.measure_input_tokens(request)
             input_tokens = token_estimate.tokens
             if on_event is not None:

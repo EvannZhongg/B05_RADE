@@ -8,7 +8,7 @@
   },
   "scene_task": {
     "budget_seconds": 600,
-    "baseline_strategy_id": "multi_round_hungarian",
+    "baseline_strategy_id": "marginal_greedy",
     "baseline_config_id": "default"
   },
   "context": {
@@ -23,15 +23,13 @@
     "tools": {
       "read_file": true,
       "apply_patch": false,
-      "edit_file": false,
-      "write_file": false,
+      "edit_file": true,
+      "write_file": true,
       "search_files": false,
       "list_directory": true,
-      "shell": false,
+      "shell": true,
       "subagent": true,
-      "job_control": true,
-      "read_skill": false,
-      "update_plan": false
+      "job_control": true
     }
   },
   "subagent_roles": {
@@ -48,8 +46,7 @@
   },
   "memory": {
     "enabled": true,
-    "max_input_tokens": 16384,
-    "max_generation_tokens": null
+    "max_tokens": 3000
   },
   "mcp": {
     "enabled": true,

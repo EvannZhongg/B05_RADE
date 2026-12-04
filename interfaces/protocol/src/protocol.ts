@@ -121,7 +121,7 @@ export type BackgroundJob = {
 export type SceneMode = 'norethink' | 'rethink';
 
 export type SceneExperience = {
-  status: 'processing' | 'completed' | 'empty' | 'failed' | 'skipped' | 'cancelled';
+  status: 'processing' | 'completed' | 'empty' | 'failed' | 'skipped' | 'cancelled' | 'timed_out';
   memory_ids: string[];
   elapsed_seconds: number;
   error: string | null;

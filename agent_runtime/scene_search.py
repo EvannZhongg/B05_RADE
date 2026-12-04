@@ -10,7 +10,7 @@ from .experiments import ExperimentRunner, MAX_ACTIVE_EXPERIMENTS
 class SceneSearch:
     # A 0.01 percentage-point gain in Ptotal contributes 0.00025 effect points at lambda=1.
     MIN_GAIN_FRACTION = 0.0001
-    MAX_BATCHES = 2
+    MAX_BATCHES = 4
 
     def __init__(self, experiments: ExperimentRunner, session: Session, task_id: str,
                  deadline: float, total_value: float) -> None:
@@ -20,6 +20,7 @@ class SceneSearch:
         self.deadline = deadline
         self.total_value = total_value
         self.batches: list[tuple[list[str], float]] = []
+        self.family_switch_used = False
 
     def progress(self) -> dict:
         records = [self.experiments.get(job.job_id) for job in self.session.jobs.values()
@@ -29,30 +30,48 @@ class SceneSearch:
         pending = sum(record["status"] in {"submitted", "running"} for record in records)
         remaining = max(0.0, self.deadline - monotonic())
         last_gain = None
-        if self.batches:
-            ids, before = self.batches[-1]
-            batch = [self.experiments.get(experiment_id) for experiment_id in ids]
-            if all(record["status"] not in {"submitted", "running"} for record in batch):
+        repeated_family = False
+        by_id = {record["experiment_id"]: record for record in records}
+        batch_ids = {experiment_id for ids, _ in self.batches for experiment_id in ids}
+        seen_families = {record["strategy_id"] for record in records if record["experiment_id"] not in batch_ids}
+        for ids, before in self.batches:
+            batch = [by_id[experiment_id] for experiment_id in ids]
+            families = {record["strategy_id"] for record in batch}
+            if ids == self.batches[-1][0] and all(record["status"] not in {"submitted", "running"} for record in batch):
                 last_gain = max([before, *[record["metrics"]["expected_value"] for record in batch
                                           if record["valid"] and record["metrics"]]]) - before
+                # A failed solve cannot establish convergence of a strategy family.
+                repeated_family = families <= seen_families and all(record["valid"] for record in batch)
+            seen_families.update(families)
+        stalled = repeated_family and last_gain is not None and last_gain <= self.MIN_GAIN_FRACTION * self.total_value
         reason = ("search_budget_reserved_for_delivery" if remaining <= 0 else
-                  "marginal_gain_below_threshold" if last_gain is not None and
-                  last_gain <= self.MIN_GAIN_FRACTION * self.total_value else
-                  "batch_limit_reached" if len(self.batches) >= self.MAX_BATCHES else None)
+                  "batch_limit_reached" if len(self.batches) >= self.MAX_BATCHES else
+                  "marginal_gain_below_threshold" if stalled and self.family_switch_used else None)
+        switch_required = stalled and not self.family_switch_used and reason is None
         return {"remaining_search_seconds": remaining, "pending_experiments": pending,
                 "available_slots": max(0, MAX_ACTIVE_EXPERIMENTS - pending),
                 "best_experiment_id": best["experiment_id"] if best else None,
                 "best_expected_value": best["metrics"]["expected_value"] if best else None,
                 "last_batch_gain": last_gain, "minimum_gain": self.MIN_GAIN_FRACTION * self.total_value,
+                "last_batch_repeated_family": repeated_family,
+                "tested_strategy_families": sorted(seen_families),
+                "family_switch_required": switch_required,
+                "family_switches_remaining": int(not self.family_switch_used),
                 "batches_remaining": max(0, self.MAX_BATCHES - len(self.batches)),
                 "stop_reason": reason,
-                "next_action": "wait_for_feedback" if pending else "record_reflection_and_finish" if reason else "test_one_hypothesis"}
+                "next_action": "wait_for_feedback" if pending else "record_reflection_and_finish" if reason else
+                               "test_new_strategy_family" if switch_required else "test_one_hypothesis"}
 
     def submit(self, requests: list[dict], scene, *, registrations, baseline_experiment_id) -> dict:
         progress = self.progress()
         if progress["stop_reason"] or progress["pending_experiments"] or len(requests) > progress["available_slots"]:
             return {"status": "not_submitted", "search": progress,
                     "reason": progress["stop_reason"] or "Submit only available slots after pending jobs complete"}
+        if progress["family_switch_required"] and any(
+            item["strategy_id"] in progress["tested_strategy_families"] for item in requests
+        ):
+            return {"status": "not_submitted", "search": progress,
+                    "reason": "The tested family stalled; use an untested strategy_id or finish"}
         result = self.experiments.submit_batch(
             requests, scene, self.task_id, deadline=self.deadline,
             registrations=registrations, baseline_experiment_id=baseline_experiment_id,
@@ -60,4 +79,6 @@ class SceneSearch:
         ids = [item["experiment_id"] for item in result["experiments"] if "experiment_id" in item]
         if ids:
             self.batches.append((ids, progress["best_expected_value"]))
+            if progress["family_switch_required"]:
+                self.family_switch_used = True
         return {**result, "search": self.progress()}

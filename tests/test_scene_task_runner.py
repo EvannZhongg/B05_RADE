@@ -38,14 +38,18 @@ def scene_run(tmp_path, monkeypatch):
     jobs = JobManager(session)
     experiments = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files)
     plane = SimpleNamespace(
-        jobs=jobs, agent=Mock(), scene_memory=Mock(), runtime_warnings=(),
+        jobs=jobs, agent=Mock(), provider=SimpleNamespace(model_name="fake"),
+        scene_memory=Mock(summarize=Mock(return_value=SummaryResult("completed", "task"))), runtime_warnings=(),
         tool_context=SceneToolContext(workspace=files, session=session, experiments=experiments),
         select_main_tools=lambda context: context,
     )
 
-    def run(mode="rethink"):
+    def run(mode="rethink", *, setup_seconds=0):
+        def ensure_plane(_control):
+            clock.now += setup_seconds
+            return plane
         return runner.run("request", source.name, tmp_path, tmp_path / "output", session, files,
-                          lambda control: plane, mode=mode)
+                          ensure_plane, mode=mode)
 
     try:
         yield SimpleNamespace(run=run, runner=runner, clock=clock, jobs=jobs, experiments=experiments,
@@ -115,7 +119,10 @@ def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, va
     assert run.session.journal[-1].payload == task
     assert run.jobs.get(pending_ids[0]).status == "cancelled"
     assert not run.jobs.list()
-    run.plane.scene_memory.summarize.assert_not_called()
+    if value is not None and case != "corrupt":
+        run.plane.scene_memory.summarize.assert_called_once()
+    else:
+        run.plane.scene_memory.summarize.assert_not_called()
     if case == "corrupt":
         assert len(outcome.runtime_warnings) == 1
         assert "allocation SHA256 mismatch" in outcome.runtime_warnings[0]
@@ -183,7 +190,7 @@ def test_deadline_without_any_valid_allocation_does_not_reuse_old_output(scene_r
 
 
 @pytest.mark.parametrize("status, memory_ids, expected", [("completed", ("memory-one",), "completed"),
-                                                        ("completed", (), "completed"), ("failed", (), "completed")])
+                                                        ("completed", (), "empty"), ("failed", (), "failed")])
 def test_experience_status_and_total_time_survive_result_delivery(scene_run, status, memory_ids, expected):
     from agent_runtime.scene_task_runner import latest_scene_task
 
@@ -260,3 +267,60 @@ def test_policy_stop_waits_for_jobs_and_a_verified_reflection(scene_run, proposa
     outcome = run.run()
     assert outcome.task["status"] == "completed"
     assert outcome.task["reflection"]["status"] == ("stopped" if stopped else "completed")
+
+
+@pytest.mark.parametrize("budget, setup_seconds, expected_window", [(600, 0, 270), (600, 20, 261), (90, 0, 85), (90, 20, 65), (10, 0, 9)])
+def test_search_window_uses_remaining_budget_and_preserves_short_scene_deadline(scene_run, budget, setup_seconds, expected_window):
+    run = scene_run
+    (run.root / "agent_config.json").write_text(json.dumps({"scene_task": {
+        "budget_seconds": budget, "baseline_strategy_id": "marginal_greedy",
+    }}))
+
+    def reflect(_prompt, *, tools, turn_control, **kwargs):
+        assert tools.search.deadline - run.clock.now == pytest.approx(expected_window)
+        if expected_window > 120:
+            run.clock.now += 121
+            turn_control.raise_if_cancelled()
+        return AgentRunResult("done")
+
+    run.plane.agent.run.side_effect = reflect
+    outcome = run.run(setup_seconds=setup_seconds)
+    assert outcome.task["status"] == "completed"
+    assert outcome.task["reflection"]["status"] == "completed"
+
+
+def test_archive_can_complete_after_scene_deadline_and_still_keeps_delivery_time(scene_run):
+    run = scene_run
+    def reflect(*args, **kwargs):
+        run.clock.now += 4
+        return AgentRunResult("done")
+
+    def summarize(_database, task_id, *, check_cancelled):
+        assert Path(run.root / "output/rethink/scene1_0_2_2.json").exists()
+        run.clock.now += 30
+        check_cancelled()
+        return SummaryResult("completed", task_id, ("lesson",))
+
+    run.plane.agent.run.side_effect = reflect
+    run.plane.scene_memory.summarize.side_effect = summarize
+    task = run.run().task
+    assert task["status"] == "completed" and task["expected_value"] == 17
+    assert task["solving_elapsed_seconds"] == 4 and task["elapsed_seconds"] == 34
+    assert task["experience"]["status"] == "completed"
+    assert "lesson" in task["experience"]["memory_ids"]
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_archive_cancellation_keeps_delivered_result_and_measured_evidence(scene_run, shutdown):
+    run = scene_run
+    run.plane.agent.run.return_value = AgentRunResult("done")
+
+    def summarize(_database, _task_id, *, check_cancelled):
+        assert (run.runner.shutdown() if shutdown else run.runner.cancel("request"))
+        check_cancelled()
+
+    run.plane.scene_memory.summarize.side_effect = summarize
+    task = run.run().task
+    assert task["status"] == "completed" and task["expected_value"] == 17
+    assert task["experience"]["status"] == "cancelled" and task["experience"]["memory_ids"]
+    assert json.loads(Path(task["output_path"]).read_text()) == {"results": [2, 1]}

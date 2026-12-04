@@ -252,7 +252,7 @@ def test_plan_schema_expresses_outcome_invariant(tmp_path):
         assert bool(errors) == (status in {"pending", "in_progress"})
 
 
-def test_expired_scene_delivers_and_learns_without_model_call(scene_run):
+def test_expired_scene_with_delivery_still_gets_independent_extraction_budget(scene_run):
     from agent_core import AgentRunResult
     run = scene_run
     def reflect(*_args, **_kwargs):
@@ -261,9 +261,9 @@ def test_expired_scene_delivers_and_learns_without_model_call(scene_run):
     run.plane.agent.run.side_effect = reflect
     outcome = run.run()
     assert outcome.task["status"] == "timed_out" and outcome.task["output_path"]
-    assert outcome.task["experience"]["status"] == "completed"
+    assert outcome.task["experience"]["status"] == "empty"
     assert len(outcome.task["experience"]["memory_ids"]) == 1
-    run.plane.scene_memory.summarize.assert_not_called()
+    run.plane.scene_memory.summarize.assert_called_once()
     memory = KnowledgeService(run.root / "knowledge.sqlite3").explain(outcome.task["experience"]["memory_ids"][0])
     assert memory["status"] == "candidate" and "17.0" in memory["summary"]
     assert memory["strategy_profiles"][0]["strategy_id"] == "hungarian_local_search"
@@ -276,12 +276,12 @@ def test_summary_deadline_keeps_completed_delivery_and_measured_experience(scene
     run.plane.provider = SimpleNamespace(model_name="fake")
     run.plane.agent.run.return_value = AgentRunResult("done")
     def expire(_database, _task_id, *, check_cancelled):
-        run.clock.now += 5
+        run.clock.now += 60
         check_cancelled()
     run.plane.scene_memory.summarize.side_effect = expire
     outcome = run.run()
     assert outcome.task["status"] == "completed"
-    assert outcome.task["experience"]["status"] == "completed"
+    assert outcome.task["experience"]["status"] == "timed_out"
     assert outcome.task["experience"]["memory_ids"]
 
 

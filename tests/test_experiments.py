@@ -584,6 +584,77 @@ class TestExperimentBridge(BridgeTestCase):
         assert terminal["task"]["experiment_id"] != terminal["task"]["baseline_experiment_id"]
 
 
+class TestSceneSearchBridge(BridgeTestCase):
+    def test_stalled_local_search_can_register_and_test_a_new_family_before_stopping(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bridge, stdout = self.make_bridge([], root)
+        bridge.open_session(open_session_message(root, agent_config={
+            "max_same_tool_calls": 5, "output_reserve_tokens": 100,
+            "scratch_workspace_root": str(root / "scratch"),
+            "memory": {"enabled": False}, "scene_task": {"baseline_strategy_id": "marginal_greedy"},
+            "main_agent": {"tools": {}},
+        }))
+        source = root / "input/scene1_0_2_2.json"
+        source.write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
+        session = bridge.host.sessions.session
+
+        def respond(request, *_):
+            results = {item.tool_call_id: json.loads(item.content)["output"] for item in session.items if item.role == "tool"}
+            progress = json.loads(request.messages[-1].content.split("\n", 1)[1])
+            if progress["pending_experiments"]:
+                return LLMResponse(content="Waiting for measured feedback")
+            if "local" not in results:
+                return LLMResponse(None, tool_calls=(ToolCall("local", "experiment_run", {"experiments": [
+                    {"strategy_id": "hungarian_local_search", "config_id": "fast", "seed": 1},
+                ]}),))
+            if "blocked" not in results:
+                assert progress["family_switch_required"] and progress["stop_reason"] is None
+                return LLMResponse(None, tool_calls=(ToolCall("blocked", "experiment_run", {"experiments": [
+                    {"strategy_id": "hungarian_local_search", "config_id": "thorough"},
+                ]}),))
+            assert results["blocked"]["status"] == "not_submitted"
+            if "write" not in results:
+                return LLMResponse(None, tool_calls=(ToolCall("write", "algorithm_write", {
+                    "path": "algorithms/row_max.py",
+                    "content": "def solve(scene, parameters, *, seed):\n"
+                               "    return [max(range(len(scene.v)), key=lambda j: row[j] * scene.v[j]) for row in scene.P]\n",
+                }),))
+            if "novel" not in results:
+                return LLMResponse(None, tool_calls=(ToolCall("novel", "experiment_run", {
+                    "registrations": [{"strategy_id": "row_max", "source_path": "algorithms/row_max.py",
+                        "description": "Independent row-wise selection fixture", "parameter_schema": {"type": "object"},
+                        "profiles": {"default": {"parameters": {}, "seed": 0, "timeout_seconds": 5}}}],
+                    "experiments": [{"strategy_id": "row_max"}],
+                }),))
+            if "repeat" not in results:
+                assert not progress["last_batch_repeated_family"] and progress["stop_reason"] is None
+                return LLMResponse(None, tool_calls=(ToolCall("repeat", "experiment_run", {"experiments": [
+                    {"strategy_id": "row_max", "seed": 1},
+                ]}),))
+            assert progress["stop_reason"] == "marginal_gain_below_threshold"
+            prompt = json.loads(next(item.content for item in session.items if item.role == "user"))
+            return LLMResponse(None, tool_calls=(ToolCall("reflection", "reflection_propose", {
+                "hypothesis": "Independent row maxima may lose value when several workers select the same task.",
+                "conclusion": "The independently evaluated row_max allocation regressed on this scene.",
+                "reference_experiment_id": prompt["initial_fast"]["experiment_id"],
+                "experiment_id": results["repeat"]["experiments"][0]["experiment_id"],
+                "expected_value_effect": "regressed",
+            }),))
+
+        plane = bridge.host.planes.ensure(bridge.host.sessions)
+        with (patch.object(plane.provider, "count_input_tokens", return_value=1),
+              patch.object(plane.provider, "stream_cancellable", side_effect=respond)):
+            bridge.run_scene_task({"turn_id": "search", "scene_input": source.name})
+        terminal = emitted(stdout)[-1]
+        assert terminal["type"] == "scene_task_completed", terminal
+        assert terminal["task"]["expected_value"] == 17
+        assert terminal["task"]["reflection"]["status"] == "stopped", terminal["task"]["reflection"]
+        assert terminal["task"]["reflection"]["stop_reason"] == "marginal_gain_below_threshold"
+        assert [job.details["strategy_id"] for job in session.jobs.values()] == [
+            "marginal_greedy", "hungarian_local_search", "hungarian_local_search", "row_max", "row_max",
+        ]
+
+
 class TestSceneModes(BridgeTestCase):
     def test_norethink_runs_only_the_baseline_without_an_agent_or_knowledge(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -314,7 +314,7 @@ export function App(props: AppProps): React.ReactElement {
           <Text color="yellow">{state.sceneTask.error.message}</Text>
         ) : null}
         {state.sceneTask?.experience && state.sceneTask.experience.status !== 'skipped' ? (
-          <Text color={state.sceneTask.experience.status === 'failed' ? 'yellow' : undefined}>
+          <Text color={['failed', 'timed_out'].includes(state.sceneTask.experience.status) ? 'yellow' : undefined}>
             Experience: {state.sceneTask.experience.status} · {state.sceneTask.experience.elapsed_seconds.toFixed(1)}s
             {state.sceneTask.experience.error ? ` · ${state.sceneTask.experience.error}` : ''}
             {state.sceneTask.solving_elapsed_seconds !== undefined ? ` · Solving ${state.sceneTask.solving_elapsed_seconds.toFixed(1)}s` : ''}

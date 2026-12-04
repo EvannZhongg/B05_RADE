@@ -86,8 +86,9 @@ def load_scene_evidence(database: Path, scene_run_id: str) -> SceneEvidence:
         existing = db.execute(
             """SELECT m.memory_id, m.memory_type, m.experience_rule, m.summary FROM memories m
                JOIN scene_runs r ON r.scene_run_id = m.source_scene_run_id
-               WHERE r.scene_scope_json = ? AND m.status IN ('candidate', 'needs_review')
-               ORDER BY m.updated_at DESC LIMIT 5""", (run["scene_scope_json"],),
+               WHERE r.scene_scope_json = ? AND m.source_scene_run_id <> ?
+                 AND m.status IN ('candidate', 'needs_review')
+               ORDER BY m.updated_at DESC LIMIT 5""", (run["scene_scope_json"], scene_run_id),
         ).fetchall()
         return SceneEvidence(run, tuple(items), tuple(dict(row) for row in existing))
     finally:

@@ -1,6 +1,7 @@
 """Assembly, invalidation and resource ownership for one execution plane."""
 
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from agent_core import (
     Agent,
@@ -175,11 +176,11 @@ class ExecutionPlaneManager:
             )
             # The completed plane now owns the acquired resources.
             startup.pop_all()
-        self._bind_session(plane, session)
+        self._bind_session(plane, session, config)
         self.current = plane
         return plane
 
-    def _bind_session(self, plane: ExecutionPlane, session: SessionRuntimeController) -> None:
+    def _bind_session(self, plane: ExecutionPlane, session: SessionRuntimeController, config: ModelConfig) -> None:
         try:
             agent_config = plane.agent_config
             files = plane.files
@@ -239,9 +240,16 @@ class ExecutionPlaneManager:
             )
             scene_config = load_scene_task_config(self._agent_config_path)
             if scene_config.memory_enabled:
+                memory_provider = main_provider
+                if config.model == "qwen3.8-27b" and main_provider.supports_response_schema:
+                    # This verified route supports direct structured extraction without a reasoning stream.
+                    parameters = {**config.reasoning_parameters, "extra_body": {
+                        **config.reasoning_parameters.get("extra_body", {}), "enable_thinking": False,
+                    }}
+                    memory_provider = self._provider_for(replace(config, reasoning_parameters=parameters), agent_config)
                 plane.scene_memory = MemorySummarizer(
-                    main_provider, max_input_tokens=min(8192, scene_config.memory_max_input_tokens),
-                    max_generation_tokens=min(2048, scene_config.memory_max_generation_tokens or 2048,
+                    memory_provider, max_input_tokens=min(8192, scene_config.memory_max_input_tokens),
+                    max_generation_tokens=min(8192, scene_config.memory_max_generation_tokens or 8192,
                                               main_provider.max_context_tokens // 4),
                     output_reserve_tokens=agent_config.output_reserve_tokens,
                 )

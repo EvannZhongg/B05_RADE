@@ -45,7 +45,7 @@ experiment_run({registrations?, experiments})
 
 每批最多 32 个实验，每项只要求 `strategy_id`。`request_id`、`batch_id` 和 `experiment_id` 由 Runtime 生成并返回，Agent 不分配这些执行标识；输入不接受 request_id。同一批可以重复提交同一个策略、甚至完全相同的请求，每项都会得到独立标识。响应顺序与输入顺序一致。
 
-场景反思另外受 Runtime 搜索策略约束：先自动运行 `hungarian_local_search/fast`，再允许最多两批候选，每批不超过当前空闲的两个槽位；已有实验未结束时不接受追加批次。最后一批对当前最佳结果的增益不超过 `0.0001 × Ptotal` 时停止追加实验。拒绝准入返回 `status=not_submitted`、原因和最新 `search` 状态，不注册源码或创建 Job。批次内部按 profile 超时从短到长派发，反馈仍按原请求顺序返回。profile 超时继续包含排队时间，并受场景搜索截止时间约束。
+场景反思另外受 Runtime 搜索策略约束：先自动运行 `hungarian_local_search/fast`，再允许最多四批候选，每批不超过当前空闲的两个槽位；已有实验未结束时不接受追加批次。仅当最后一批全部为有效结果、全部策略族此前已出现过、对提交前最佳结果的增益不超过 `0.0001 × Ptotal`，才判定重复策略族停滞。策略族使用 `strategy_id`；改 seed、参数、profile 或版本不改变这个标识。首次停滞返回 `family_switch_required=true`、`next_action=test_new_strategy_family`，允许一次仅包含未试策略族的批次；无效结果或首次尝试新族不作为收敛证据。换族之后再次出现重复族停滞，或达到四批上限，才停止追加实验。策略 ID 不验证自然语言所声称的算法新颖性，四批上限仍约束改名候选。拒绝准入返回 `status=not_submitted`、原因和最新 `search` 状态，不注册源码或创建 Job。批次内部按 profile 超时从短到长派发，反馈仍按原请求顺序返回。profile 超时继续包含排队时间，并受场景搜索截止时间约束。
 
 省略 `config_id` 时执行策略名为 `default` 的配置，例如 `{"experiments": [{"strategy_id": "marginal_greedy"}]}`。不存在 `default` 配置时该项拒绝，并列出可选配置；例如 `hungarian_local_search` 必须选择 `fast` 或 `thorough`。不会任取第一项配置。
 

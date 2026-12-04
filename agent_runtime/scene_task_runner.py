@@ -213,7 +213,8 @@ class SceneTaskRunner:
                     assert reflection_control is not None
                     # Establish a cheap improved allocation before exposing the scene to the model.
                     reserve = min(5.0, config.budget_seconds * 0.1)
-                    reflection_deadline = min(deadline - reserve, monotonic() + 120.0)
+                    now = monotonic()
+                    reflection_deadline = min(deadline - reserve, now + max(120.0, 0.45 * (deadline - now)))
                     if baseline["strategy_id"] == "hungarian_local_search" and baseline["config_id"] == "fast":
                         fast = baseline_id
                     else:
@@ -236,9 +237,13 @@ class SceneTaskRunner:
                             "Candidate memories require current-scene experiments; never treat their confidence as a score. "
                             "The runtime has already tested hungarian_local_search/fast. Start from its feedback; "
                             "do not repeat it or read the full matrix before forming a specific hypothesis. "
-                            "Use at most two additional experiment batches, each limited to available slots. "
+                            "Use at most four additional experiment batches, each limited to available slots. "
                             "Prefer one justified thorough or seeded candidate over duplicate matching algorithms. "
-                            "Stop additional experiments when marginal gain is below the supplied minimum; "
+                            "Low gain in a repeated strategy_id indicates a stalled family, not a global optimum. "
+                            "If family_switch_required is true, test one untried strategy_id, using algorithm_write/edit "
+                            "and registration for a justified different neighborhood when needed, or finish. "
+                            "Changing only seed, parameters, profile or version does not change the strategy family. "
+                            "After that switch, low gain in a repeated family stops further experiments; "
                             "record one evidence-supported reflection and finish with brief prose. "
                             "The latest Scene Search context refreshes before every model call; tools recheck budget at submission. "
                             "Job completion automatically supplies evaluated "
@@ -352,6 +357,11 @@ class SceneTaskRunner:
             summarize = task["status"] in {"completed", "timed_out"} and plane is not None and plane.scene_memory is not None
             if summarize:
                 task["experience"] = {**task["experience"], "status": "processing"}
+                archive_control = TurnControl(lambda: self._shutdown)
+                with self._lock:
+                    self.control = archive_control
+                    self._reflection_control = None
+            measured = None
             try:
                 if jobs is not None and task["status"] not in {"completed", "timed_out"}:
                     jobs.cancel_and_discard(task_id)
@@ -368,15 +378,16 @@ class SceneTaskRunner:
                     )
                     if summarize:
                         self.callbacks.on_phase("running", ())
-                        control.raise_if_cancelled()
+                        archive_control.raise_if_cancelled()
                         measured = summarize_measured_run(self._memory_database, task_id)
-                        if task["status"] == "timed_out" or deadline_reached():
-                            summary = measured
-                        else:
-                            archive_deadline = min(deadline, monotonic() + 12.0)
+                        summary = measured
+                        summary_status = "skipped"
+                        summary_error = measured.error
+                        if task.get("output_path") is not None:
+                            archive_deadline = monotonic() + 60.0
 
                             def check_archive_cancelled():
-                                control.raise_if_cancelled()
+                                archive_control.raise_if_cancelled()
                                 if monotonic() >= archive_deadline:
                                     raise AgentCancelled
 
@@ -387,23 +398,25 @@ class SceneTaskRunner:
                                 summary = plane.scene_memory.summarize(
                                     self._memory_database, task_id, check_cancelled=check_archive_cancelled,
                                 )
+                                summary_status = "empty" if summary.status == "completed" and not summary.memory_ids else summary.status
+                                summary_error = summary.error
                             except AgentCancelled:
-                                control.raise_if_cancelled()
-                                summary = measured
+                                summary_status = "cancelled" if archive_control.cancelled else "timed_out"
+                                summary_error = "Experience extraction cancelled" if archive_control.cancelled else "Experience extraction exceeded 60 seconds"
                         memory_ids = tuple(dict.fromkeys((*measured.memory_ids, *summary.memory_ids)))
                         task["experience"] = {
-                            "status": "completed" if memory_ids else "empty" if summary.status == "completed" else summary.status,
+                            "status": summary_status,
                             "memory_ids": list(memory_ids), "elapsed_seconds": monotonic() - experience_started,
-                            "error": summary.error,
+                            "error": summary_error,
                         }
                         if summary.status == "failed":
                             warnings.append(f"Scene experience summary failed: {summary.error}")
                 except AgentCancelled:
-                    task["experience"] = {"status": "cancelled", "memory_ids": [],
+                    task["experience"] = {"status": "cancelled", "memory_ids": list(measured.memory_ids) if measured else [],
                                           "elapsed_seconds": monotonic() - experience_started,
                                           "error": "Experience summary cancelled"}
                 except Exception as error:
-                    task["experience"] = {"status": "failed", "memory_ids": [],
+                    task["experience"] = {"status": "failed", "memory_ids": list(measured.memory_ids) if measured else [],
                                           "elapsed_seconds": monotonic() - experience_started, "error": str(error)}
                     warnings.append(f"Scene experience archival failed: {error}")
             finally:

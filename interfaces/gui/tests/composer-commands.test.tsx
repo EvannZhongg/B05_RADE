@@ -83,16 +83,19 @@ describe("Scene composer", () => {
   const refresh = () => container.querySelector<HTMLButtonElement>('[aria-label="重新加载运行环境"]')!;
   const run = () => container.querySelector<HTMLButtonElement>(".json-run")!;
 
-  it("restores experience failure separately from a delivered result", async () => {
+  it.each([
+    { status: "failed", label: "失败", error: "invalid response" },
+    { status: "timed_out", label: "超时", error: "Experience extraction exceeded 60 seconds" },
+  ] as const)("restores experience $status separately from a delivered result", async ({ status, label, error }) => {
     await receive({ ...snapshot, scene_task: {
       task_id: "task", filename: "scene1_0_2_2.json", mode: "rethink", status: "completed",
       elapsed_seconds: 12, solving_elapsed_seconds: 10, output_path: "output/rethink/scene1_0_2_2.json",
       expected_value: 17, experiment_id: "best", baseline_experiment_id: "base", baseline_expected_value: 10,
-      experience: { status: "failed", memory_ids: [], elapsed_seconds: 2, error: "invalid response" },
+      experience: { status, memory_ids: ["measured-observation"], elapsed_seconds: 2, error },
     } });
     expect(container.textContent).toContain("output/rethink/scene1_0_2_2.json");
-    expect(container.textContent).toContain("经验提取：失败");
-    expect(container.textContent).toContain("invalid response");
+    expect(container.textContent).toContain(`经验提取：${label}`);
+    expect(container.textContent).toContain(error);
     expect(container.textContent).toContain("求解 10.0 秒");
   });
 

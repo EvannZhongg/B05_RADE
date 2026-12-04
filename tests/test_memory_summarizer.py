@@ -407,6 +407,16 @@ def test_multiple_reflections_retain_every_source(archive):
     assert {row["source_id"] for row in _rows(path, "knowledge_evidence")} == {ids["reflection"], ids["rejected"]}
 
 
+def test_existing_memories_are_prior_runs_not_this_runs_just_archived_observation(archive):
+    path, ids = archive
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE scene_runs SET scene_scope_json = ?", (json.dumps(_memory("raw_document", ids["scene"])["scenario_features"]),))
+    result = MemorySummarizer(_provider(_memory("raw_document", ids["scene"]))).summarize(path, "run-a")
+    assert result.status == "completed"
+    assert load_scene_evidence(path, "run-a").existing_memories == ()
+    assert {item["memory_id"] for item in load_scene_evidence(path, "run-b").existing_memories} == set(result.memory_ids)
+
+
 def test_failure_rolls_back_memory_version_and_links(archive, monkeypatch):
     path, ids = archive
     import rade_tasks.memory.summaries as module

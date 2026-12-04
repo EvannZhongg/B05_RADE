@@ -1184,6 +1184,7 @@ class InterruptedTurnTest(BridgeTestCase):
                 patch("agent_core.providers.openai_provider.OpenAI", side_effect=client),
                 patch.object(plane.provider, "_api_key", "test-key"),
                 patch.object(plane.provider, "count_input_tokens", return_value=1),
+                patch.object(plane.scene_memory, "summarize", return_value=SummaryResult("completed", "t1")),
             ):
                 started = time.monotonic()
                 self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
@@ -1235,7 +1236,7 @@ class InterruptedTurnTest(BridgeTestCase):
             output = Path(event["task"]["output_path"])
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"results": [1, 2]} if event["task"]["mode"] == "rethink" else {"results": [1, 1]})
 
-    def test_memory_request_uses_the_remaining_budget_after_export(self) -> None:
+    def test_memory_request_uses_an_independent_budget_after_export(self) -> None:
         config_path = self.root / "agent_config.json"
         config = json.loads(config_path.read_text(encoding="utf-8"))
         config["scene_task"] = {"budget_seconds": 5}
@@ -1251,9 +1252,9 @@ class InterruptedTurnTest(BridgeTestCase):
                 self.assertNotIn("remember", [tool.name for tool in request.tools])
                 return LLMResponse(content="Done")
             self.assertTrue(output.exists())
-            elapsed = 5
+            elapsed = 30
             check_cancelled()
-            self.fail("Memory request should have been cancelled at the scene deadline")
+            return LLMResponse('{"memories":[]}')
 
         with (
             patch("agent_runtime.scene_task_runner.monotonic", side_effect=lambda: start + elapsed),
@@ -1265,13 +1266,15 @@ class InterruptedTurnTest(BridgeTestCase):
         terminal = emitted(self.stdout)[-1]
         self.assertEqual(terminal["type"], "scene_task_completed")
         self.assertEqual(terminal["runtime"]["runtime_warnings"], [])
-        self.assertEqual(terminal["task"]["experience"]["status"], "completed")
+        self.assertEqual(terminal["task"]["experience"]["status"], "empty")
+        self.assertEqual(terminal["task"]["elapsed_seconds"], 30)
+        self.assertEqual(terminal["task"]["solving_elapsed_seconds"], 0)
         memory_call, = [event for event in self.session.journal if event.event_type == "memory_completed"]
-        self.assertEqual(memory_call.payload["status"], "cancelled")
+        self.assertEqual(memory_call.payload["status"], "completed")
         with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM memories").fetchone()[0], 1)
             self.assertEqual(dict(db.execute("SELECT summary_method, status FROM summary_runs")),
-                             {"llm_extended": "failed", "deterministic": "completed"})
+                             {"llm_extended": "completed", "deterministic": "completed"})
 
     def test_failed_reflection_delivers_and_archives_evidence(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
@@ -1769,13 +1772,33 @@ class BridgeSessionOpenTest(BridgeTestCase):
         config["max_generation_tokens"] = 123
         config_path.write_text(json.dumps(config), encoding="utf-8")
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        self.assertEqual(plane.scene_memory.max_generation_tokens, min(2048, plane.provider.max_context_tokens // 4))
+        self.assertEqual(plane.scene_memory.max_generation_tokens, min(8192, plane.provider.max_context_tokens // 4))
         self.assertEqual(plane.scene_memory.output_reserve_tokens, plane.agent_config.output_reserve_tokens)
-        for limit in (512, None):
+        for limit in (512, 4096, None):
             config["memory"] = {"max_generation_tokens": limit}
             config_path.write_text(json.dumps(config), encoding="utf-8")
             plane = bridge.host.planes.ensure(bridge.host.sessions)
-            self.assertEqual(plane.scene_memory.max_generation_tokens, min(limit or 2048, plane.provider.max_context_tokens // 4))
+            self.assertEqual(plane.scene_memory.max_generation_tokens, min(limit or 8192, plane.provider.max_context_tokens // 4))
+
+    def test_only_verified_qwen_summary_route_disables_thinking_without_changing_the_agent(self) -> None:
+        for base_url, direct_extraction in (("https://dashscope.aliyuncs.com/compatible-mode/v1", True),
+                                            ("https://relay.example/v1", False)):
+            with self.subTest(base_url=base_url):
+                root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                bridge, _ = self.make_bridge([], root)
+                bridge.open_session(open_session_message(root, provider_config={
+                    "main_agent": {"provider": "qwen"}, "providers": {"qwen": {
+                        "model": "qwen3.8-27b", "base_url": base_url, "api": "chat_completions",
+                        "api_key": "test-key", "max_context_tokens": 131072,
+                        "reasoning_parameters": {"extra_body": {"enable_thinking": True, "vendor_option": "kept"}},
+                    }},
+                }))
+                plane = bridge.host.planes.ensure(bridge.host.sessions)
+                self.assertTrue(plane.provider._reasoning_parameters["extra_body"]["enable_thinking"])
+                self.assertEqual(plane.scene_memory.provider.model_name, plane.provider.model_name)
+                self.assertEqual(plane.scene_memory.provider._reasoning_parameters["extra_body"],
+                                 {"enable_thinking": not direct_extraction, "vendor_option": "kept"})
+                self.assertEqual(plane.scene_memory.provider is plane.provider, not direct_extraction)
 
     def test_subagent_compression_is_logged_in_own_session(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())

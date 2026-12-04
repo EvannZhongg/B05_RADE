@@ -24,18 +24,13 @@ class JobCancelled(BaseException):
 class CancellationToken:
     def __init__(self) -> None:
         self._event = Event()
-        self.reason: str | None = None
-        self._lock = Lock()
 
     @property
     def cancelled(self) -> bool:
         return self._event.is_set()
 
-    def cancel(self, reason: str = "job") -> None:
-        with self._lock:
-            if not self._event.is_set():
-                self.reason = reason
-                self._event.set()
+    def cancel(self) -> None:
+        self._event.set()
 
     def raise_if_cancelled(self) -> None:
         if self.cancelled:
@@ -118,7 +113,6 @@ class _Job:
     kind: str
     token: CancellationToken
     details: dict[str, str]
-    deadline: float | None = None
     status: JobStatus = "submitted"
     future: Future[None] | None = None
     started_at: float | None = None
@@ -169,25 +163,24 @@ class JobManager:
         run: Callable[[JobContext], JobOutput | JobResult],
         *,
         details: dict[str, str],
-        deadline: float | None = None,
     ) -> JobHandle:
         job_id = f"job_{uuid4().hex[:12]}"
-        job = _Job(job_id, turn_id, kind, CancellationToken(), dict(details), deadline)
+        job = _Job(job_id, turn_id, kind, CancellationToken(), dict(details))
         with self._condition:
             if self._closed:
                 raise RuntimeError("job manager is closed")
             self._jobs[job_id] = job
-            try:
-                self._session.job_submitted(job_id, kind, turn_id, details=job.details)
-            except BaseException:
-                self._jobs.pop(job_id)
-                raise
             self._publish_locked(JobUpdate(job_id, turn_id, kind, "submitted", job.details))
+            self._session.job_submitted(job_id, kind, turn_id, details=job.details)
             try:
                 future = self._executor.submit(self._run, job, run)
-            except Exception as error:
-                self._finish_locked(job, "failed", error=ToolError(type(error).__name__, str(error)))
-                return JobHandle(job_id, kind, "failed")
+            except BaseException:
+                self._jobs.pop(job_id, None)
+                self._updates = [
+                    update for update in self._updates
+                    if update.job_id != job_id
+                ]
+                raise
             job.future = future
             self._condition.notify_all()
         return JobHandle(job_id, kind, "submitted")
@@ -287,8 +280,6 @@ class JobManager:
         with job.progress_lock:
             job.status = status
             progress = deepcopy(job.progress)
-        if status == "cancelled":
-            result_summary = {**(result_summary or {}), "cancellation_reason": job.token.reason}
         self._session.job_finished(
             job.job_id,
             job.kind,
@@ -397,31 +388,15 @@ class JobManager:
                 self._cancel_locked(self._jobs[job_id])
             return self._snapshot_locked(job_id)
 
-    def _cancel_locked(self, job: _Job, reason: str = "job") -> None:
+    def _cancel_locked(self, job: _Job) -> None:
         if job.status in {"submitted", "running"}:
-            if job.deadline is not None and monotonic() >= job.deadline:
-                reason = "deadline"
-            job.token.cancel(reason)
+            job.token.cancel()
             if job.future is not None and job.future.cancel():
                 self._finish_locked(job, "cancelled")
         self._condition.notify_all()
 
-    def cancel_group(self, group_id: str) -> tuple[JobSnapshot, ...]:
-        """Cancel durable group members, including jobs whose updates were consumed."""
-        with self._condition:
-            members = [record.job_id for record in self._session.jobs.values()
-                       if record.details.get("group_id") == group_id]
-            if not members:
-                raise ValueError(f"unknown group_id: {group_id}")
-            for job_id in members:
-                job = self._jobs.get(job_id)
-                if job is not None:
-                    self._cancel_locked(job, "group")
-            return tuple(self._snapshot_locked(job_id) for job_id in members)
-
     def wait_for_update(self, turn_id: str, timeout: float = 0.1) -> bool:
         with self._condition:
-            self._expire_queued_locked()
             if any(
                 update.turn_id == turn_id and update.terminal
                 for update in self._updates
@@ -433,25 +408,11 @@ class JobManager:
                 for update in self._updates
             )
 
-    def wait_for_job(self, job_id: str, timeout: float = 0.1) -> JobSnapshot:
-        """Wait for this job, without consuming notifications needed by the Agent loop."""
-        with self._condition:
-            self._expire_queued_locked()
-            if self._snapshot_locked(job_id).status in {"submitted", "running"}:
-                self._condition.wait(timeout)
-            return self._snapshot_locked(job_id)
-
-    def _expire_queued_locked(self) -> None:
-        now = monotonic()
-        for job in self._jobs.values():
-            if job.status == "submitted" and job.deadline is not None and now >= job.deadline:
-                self._cancel_locked(job, "deadline")
-
     def cancel_turn(self, turn_id: str) -> None:
         with self._condition:
             jobs = [job for job in self._jobs.values() if job.turn_id == turn_id]
             for job in jobs:
-                self._cancel_locked(job, "turn")
+                self._cancel_locked(job)
 
     def wait_for_turn(self, turn_id: str) -> None:
         with self._condition:
@@ -460,7 +421,6 @@ class JobManager:
                 and job.status in {"submitted", "running"}
                 for job in self._jobs.values()
             ):
-                self._expire_queued_locked()
                 self._condition.wait(0.1)
 
     def close(self) -> None:

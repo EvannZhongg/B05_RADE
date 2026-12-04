@@ -25,7 +25,7 @@ snapshot and prints the exported result path. The `rethink` task uses the
 configured provider.
 
 ```sh
-node node_modules/@rade/client/examples/scene.mjs scene1_0_2_2.json
+node node_modules/@rade/client/examples/scene.mjs scene1_1.json
 ```
 
 `new BridgeClient(options)` starts the process. Options:
@@ -56,8 +56,8 @@ reconstructing the Agent or disconnecting MCP.
 client.send({ type: 'open_session', session_id: null }, 'chat-a');
 client.send({ type: 'open_session', session_id: null }, 'chat-b');
 // After each channel's initial runtime_state:
-client.send({ type: 'scene_task_start', turn_id: 'turn-1', scene_input: 'scene1_0_2_2.json' }, 'chat-a');
-client.send({ type: 'scene_task_start', turn_id: 'turn-1', scene_input: 'scene1_1_2_2.json' }, 'chat-b');
+client.send({ type: 'scene_task_start', turn_id: 'turn-1', scene_input: 'scene1_1.json' }, 'chat-a');
+client.send({ type: 'scene_task_start', turn_id: 'turn-1', scene_input: 'scene1_2.json' }, 'chat-b');
 client.cancel('turn-1', 'chat-a');
 client.closeChannel('chat-a'); // chat-b and the process continue.
 ```

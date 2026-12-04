@@ -1,11 +1,29 @@
-"""Submit algorithm experiments and deliver evaluated results."""
-
-from jsonschema import Draft202012Validator, ValidationError
+"""Tools for discovering strategies, submitting experiments and reading evaluations."""
 
 from agent_core.tools import JSONValue, Tool, ToolDefinition, ToolExecutionContext
 
 from .scene_tool import SceneToolContext
-from .strategies import REGISTRATION_SCHEMA
+
+
+class StrategyListTool(Tool):
+    name = "strategy_list"
+    concurrent = True
+
+    def available(self, context: ToolExecutionContext) -> bool:
+        return isinstance(context, SceneToolContext) and context.experiments is not None
+
+    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.name,
+            description="List available allocation strategies, configuration IDs, parameter schemas, seeds and time budgets.",
+            parameters={"type": "object", "properties": {}, "additionalProperties": False},
+        )
+
+    def execute(self, arguments: dict[str, JSONValue], context: ToolExecutionContext) -> JSONValue:
+        assert isinstance(context, SceneToolContext) and context.experiments is not None
+        if arguments:
+            raise ValueError("strategy_list takes no arguments")
+        return {"strategies": context.experiments.registry.discover()}
 
 
 class ExperimentRunTool(Tool):
@@ -22,56 +40,20 @@ class ExperimentRunTool(Tool):
         return ToolDefinition(
             name=self.name,
             description=(
-                "Submit experiments as one batch; each item requires strategy_id and creates an independent Job. "
-                "Omit config_id to use the strategy's named default profile; strategies without a default "
-                "require an explicit config_id from the scene prompt. A rejected item does not stop other items. "
-                "For existing strategies supply optional parameters/seed. "
-                "When reusing knowledge, also supply its exact version; only available versions can execute. "
-                "To submit new or edited Python code, put source_path, description, parameter_schema "
-                "and profiles with strategy_id in the batch registrations list (one per strategy_id); "
-                "Derive all seeds from the incoming scene; reusable code must not embed allocations from a previous scene. "
-                "The function defaults to solve(scene, parameters, *, seed), returning one zero-based "
-                "task index per original row of scene.P, assigning every processing unit. Each profile declares parameters, seed and "
-                "timeout_seconds. The runtime registers an immutable execution version including source and profiles. "
-                "Reusing an authored strategy_id updates future experiments; built-in IDs cannot be replaced. "
-                "All registrations and execution snapshots are prepared before any Job starts. "
-                "Registrations are durable side effects even if a later submission fails. "
-                "Omit registrations when reusing existing strategies. Optional parameters override profile "
-                "defaults and must satisfy parameter_schema; seed can also be overridden. "
-                "Returns batch_id, registrations and per-request experiment_id or rejection. "
-                "Cancel one experiment with job_control(job_id), or the whole batch with job_control(action=cancel, group_id=batch_id). "
-                "timeout_seconds covers the experiment from submission, including queue and resource wait. "
-                "Every experiment also shares the scene deadline. "
-                "During scene search, submit at most the available slots (two maximum), after prior jobs complete. "
-                "Low marginal gain or two completed batches stop further submissions; record the measured reflection and finish. "
-                "Job completion automatically delivers validity, "
-                "metrics, diagnostics, actual configuration and result_ref, with a bounded comparison to the scene "
-                "baseline or optional baseline_experiment_id. No follow-up query is needed; the Agent waits for "
-                "pending jobs automatically. Results are intermediate allocations, validated before final export."
+                "Start a background allocation experiment for the active scene using IDs from strategy_list. "
+                "Returns an experiment ID and submission status. After the job result arrives, use "
+                "experiment_get to read the evaluation. The experiment produces an intermediate result. "
+                "If a governed graph observation directly motivated this strategy, pass its source_relation_id "
+                "to record an explicit, checked association. For a presented Memory strategy, pass "
+                "source_memory_id and source_memory_version instead; omit both otherwise."
             ),
             parameters={
                 "type": "object",
-                "properties": {
-                    "registrations": {"type": "array", "maxItems": 32, "items": REGISTRATION_SCHEMA},
-                    "experiments": {
-                        "type": "array", "minItems": 1, "maxItems": 32,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "strategy_id": {"type": "string", "minLength": 1},
-                                "version": {"type": "string", "minLength": 1},
-                                "config_id": {"type": "string", "minLength": 1, "default": "default",
-                                              "description": "Profile to execute; omitted means the named default profile."},
-                                "parameters": {"type": "object", "additionalProperties": True},
-                                "seed": {"type": "integer", "minimum": 0},
-                                "baseline_experiment_id": {"type": "string", "minLength": 1},
-                            },
-                            "required": ["strategy_id"],
-                            "additionalProperties": False,
-                        },
-                    },
-                },
-                "required": ["experiments"],
+                "properties": {"strategy_id": {"type": "string"}, "config_id": {"type": "string"},
+                               "source_relation_id": {"type": "string"},
+                               "source_memory_id": {"type": "string"},
+                               "source_memory_version": {"type": "integer", "minimum": 1}},
+                "required": ["strategy_id", "config_id"],
                 "additionalProperties": False,
             },
         )
@@ -79,26 +61,82 @@ class ExperimentRunTool(Tool):
     def execute(self, arguments: dict[str, JSONValue], context: ToolExecutionContext) -> JSONValue:
         assert isinstance(context, SceneToolContext) and context.experiments is not None
         assert context.scene is not None and context.deadline is not None
-        try:
-            Draft202012Validator(self.definition(context).parameters).validate(arguments)
-        except ValidationError as error:
-            path = ("/".join(map(str, error.absolute_path)) or "$")[:160]
-            detail = str(error.validator_value)[:160]
-            if error.validator == "additionalProperties" and isinstance(error.instance, dict):
-                detail = "unexpected fields: " + ", ".join(sorted(error.instance.keys() - error.schema.get("properties", {}).keys()))[:160]
-            raise ValueError(f"Invalid experiment_run at {path}: schema rule {error.validator}. "
-                             f"Constraint: {detail}. Use {{experiments: [{{strategy_id, config_id?, "
-                             "version?, parameters?, seed?}}], registrations?: [...] }.") from error
+        if arguments.keys() - {"strategy_id", "config_id", "source_relation_id",
+                               "source_memory_id", "source_memory_version"}:
+            raise ValueError("experiment_run has unsupported arguments")
+        strategy_id, config_id = arguments.get("strategy_id"), arguments.get("config_id")
+        if not isinstance(strategy_id, str) or not strategy_id or not isinstance(config_id, str) or not config_id:
+            raise ValueError("strategy_id and config_id must be non-empty strings")
         turn_id = context.session.current_turn_id
         if turn_id is None:
             raise ValueError("experiment_run requires an active scene turn")
-        if context.search is not None:
-            return context.search.submit(
-                arguments["experiments"], context.scene, registrations=arguments.get("registrations"),
-                baseline_experiment_id=context.baseline_experiment_id,
-            )
-        return context.experiments.submit_batch(
-            arguments["experiments"], context.scene, turn_id, deadline=context.deadline,
-            registrations=arguments.get("registrations"),
-            baseline_experiment_id=context.baseline_experiment_id,
+        relation_id = arguments.get("source_relation_id")
+        memory_id = arguments.get("source_memory_id")
+        memory_version = arguments.get("source_memory_version")
+        if (memory_id is None) != (memory_version is None):
+            raise ValueError("Memory identity requires both ID and version")
+        if memory_id is not None and (not isinstance(memory_id, str) or not memory_id
+                                      or type(memory_version) is not int or memory_version < 1):
+            raise ValueError("source Memory identity is invalid")
+        if relation_id is not None and memory_id is not None:
+            raise ValueError("one experiment may cite only one structured source")
+        if relation_id is not None and (not isinstance(relation_id, str) or not relation_id):
+            raise ValueError("source_relation_id must be a non-empty string")
+        if (relation_id is not None or memory_id is not None) and context.usage_trace is None:
+            raise ValueError("knowledge usage trace is unavailable")
+        # Validate the association before submitting the experiment; an
+        # invalid relation must not create an untracked side effect.
+        if relation_id is not None:
+            context.usage_trace.validate_relation(relation_id, strategy_id)
+        if memory_id is not None:
+            context.usage_trace.validate_memory(memory_id, memory_version, strategy_id, config_id)
+        result = context.experiments.submit(strategy_id, config_id, context.scene, turn_id, deadline=context.deadline)
+        if relation_id is not None:
+            record, _ = context.experiments.evidence(result["experiment_id"])
+            context.usage_trace.link_experiment(relation_id, strategy_id, record)
+        if memory_id is not None:
+            record, _ = context.experiments.evidence(result["experiment_id"])
+            context.usage_trace.link_memory(memory_id, memory_version, strategy_id, config_id, record)
+        return result
+
+
+class ExperimentGetTool(Tool):
+    name = "experiment_get"
+    concurrent = True
+
+    def available(self, context: ToolExecutionContext) -> bool:
+        return isinstance(context, SceneToolContext) and context.experiments is not None
+
+    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.name,
+            description=(
+                "Get an experiment's status, validity, metrics, diagnostic and result reference in this run. "
+                "A successful experiment returns a result_ref relative to the run's files directory, usable with read_file. "
+                "Pass baseline_experiment_id to also compare expected values for the same scene snapshot."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "experiment_id": {"type": "string"},
+                    "baseline_experiment_id": {"type": "string"},
+                },
+                "required": ["experiment_id"],
+                "additionalProperties": False,
+            },
         )
+
+    def execute(self, arguments: dict[str, JSONValue], context: ToolExecutionContext) -> JSONValue:
+        assert isinstance(context, SceneToolContext) and context.experiments is not None
+        if arguments.keys() - {"experiment_id", "baseline_experiment_id"}:
+            raise ValueError("experiment_get accepts only experiment_id and baseline_experiment_id")
+        experiment_id = arguments.get("experiment_id")
+        if not isinstance(experiment_id, str) or not experiment_id:
+            raise ValueError("experiment_id must be a non-empty string")
+        baseline = arguments.get("baseline_experiment_id")
+        if "baseline_experiment_id" in arguments and (not isinstance(baseline, str) or not baseline):
+            raise ValueError("baseline_experiment_id must be a non-empty string")
+        result = context.experiments.get(experiment_id, baseline)
+        if context.usage_trace is not None:
+            context.usage_trace.experiment_result(experiment_id, result)
+        return result

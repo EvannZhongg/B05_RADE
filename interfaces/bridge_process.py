@@ -66,16 +66,10 @@ class BridgeProcess:
         self._close_task: asyncio.Task[None] | None = None
 
     @classmethod
-    async def spawn(cls, config_directory: Path, *, cwd: Path | None = None,
-                    input_directory: Path | None = None, output_directory: Path | None = None) -> "BridgeProcess":
-        arguments = ["--config-directory", str(config_directory)]
-        if input_directory is not None:
-            arguments.extend(("--input-directory", str(input_directory)))
-        if output_directory is not None:
-            arguments.extend(("--output-directory", str(output_directory)))
+    async def spawn(cls, config_directory: Path, *, cwd: Path | None = None) -> "BridgeProcess":
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "interfaces.bridge",
-            *arguments,
+            "--config-directory", str(config_directory),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             cwd=cwd,
@@ -195,10 +189,21 @@ class BridgeProcess:
         if self.returncode is not None:
             return
         if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(self._process.pid)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+            try:
+                result = subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(self._process.pid)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+                )
+                failed = result.returncode != 0
+            except subprocess.TimeoutExpired:
+                failed = True
+            if failed and self.returncode is None:
+                # Restricted Windows hosts can deny taskkill while the process
+                # handle owned by asyncio remains terminable.
+                try:
+                    self._process.kill()
+                except ProcessLookupError:
+                    pass
         else:
             try:
                 os.killpg(self._process.pid, signal.SIGKILL)

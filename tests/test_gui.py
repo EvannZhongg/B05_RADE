@@ -16,6 +16,8 @@ from tests.filesystem_fixtures import symlinks_available
 from agent_core import (
     TokenUsage,
     JsonlSessionStore,
+    MemoryDocument,
+    MemoryStore,
     Session,
     SessionInUseError,
     Workspace,
@@ -218,7 +220,7 @@ class ActiveSessionTest(unittest.IsolatedAsyncioTestCase):
         runtime = session_host.ActiveSession("s1", "first", [], bridge)
         self.addAsyncCleanup(runtime.close)
         before = dict(runtime.state)
-        runtime.send({"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+        runtime.send({"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"})
         self.assertEqual(runtime.state, before)
         self.assertEqual(runtime.transcript, {"items": [], "event_sequence": 0})
         self.assertTrue(runtime.running)
@@ -695,7 +697,7 @@ class GuiTest(unittest.TestCase):
                 )
                 self.assertEqual(socket.receive_json()["type"], "session_ready")
                 socket.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 self.assertEqual(socket.receive_json()["type"], "bye")
 
@@ -706,7 +708,7 @@ class GuiTest(unittest.TestCase):
         self.assertEqual(opening["type"], "open_session")
         self.assertEqual(opening["session_id"], "resumed")
         self.assertEqual(opening["provider"], "second")
-        self.assertEqual(bridge.sent[1]["scene_input"], "scene1_0_2_2.json")
+        self.assertEqual(bridge.sent[1]["scene_input"], "scene1_1.json")
 
     def test_rejects_unconfigured_provider_before_spawning(self) -> None:
         bridge = FakeBridge()
@@ -723,7 +725,7 @@ class GuiTest(unittest.TestCase):
         with self.client(bridge) as client:
             with client.websocket_connect("/api/session") as socket:
                 socket.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 message = socket.receive_json()
 
@@ -757,11 +759,11 @@ class GuiTest(unittest.TestCase):
                 )
                 self.assertEqual(socket.receive_json()["type"], "session_ready")
                 socket.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 self.assertEqual(socket.receive_json()["type"], "scene_task_completed")
                 socket.send_json(
-                    {"type": "scene_task_start", "turn_id": "t2", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t2", "scene_input": "scene1_1.json"}
                 )
                 self.assertEqual(socket.receive_json()["type"], "scene_task_completed")
 
@@ -792,7 +794,7 @@ class GuiTest(unittest.TestCase):
                 )
                 self.assertEqual(first.receive_json()["type"], "session_ready")
                 first.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 # Reading the delta proves the Runtime holds it for a page.
                 self.assertEqual(first.receive_json()["type"], "assistant_delta")
@@ -855,14 +857,14 @@ class GuiTest(unittest.TestCase):
                 )
                 self.assertEqual(socket.receive_json()["type"], "session_ready")
                 socket.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 self.assertEqual(socket.receive_json()["type"], "assistant_message")
                 self.assertEqual(socket.receive_json()["type"], "scene_task_completed")
 
             stored = Session("s1")
             stored.begin_turn("t1")
-            stored.add_item("user", "scene1_0_2_2.json")
+            stored.add_item("user", "scene1_1.json")
             stored.add_item("assistant", "world")
             stored.finish_turn("completed", "t1")
             self.store.append_events("s1", stored.journal)
@@ -873,7 +875,7 @@ class GuiTest(unittest.TestCase):
             # 'ready' and the completion the journal already holds.
             self.assertEqual(
                 [item["content"] for item in session["items"]],
-                ["scene1_0_2_2.json", "world"],
+                ["scene1_1.json", "world"],
             )
             self.assertEqual(session["event_sequence"], 3)
             self.assertEqual(active_sessions[0]["event_sequence"], 3)
@@ -1060,7 +1062,7 @@ class GuiTest(unittest.TestCase):
                 socket.send_json({"type": "shutdown"})
                 socket.send_json({"type": "open_session", "session_id": "other", "attachment_id": "page-1"})
                 socket.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 self.assertEqual(socket.receive_json()["type"], "bye")
 
@@ -1078,7 +1080,7 @@ class GuiTest(unittest.TestCase):
                 socket.send_json({"type": "open_session", "session_id": "s1", "attachment_id": "page-1"})
                 self.assertEqual(socket.receive_json()["type"], "session_ready")
                 socket.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 # The fake ends its stream on cancel, as an exiting
                 # bridge would.
@@ -1108,7 +1110,7 @@ class GuiTest(unittest.TestCase):
                     "after_event": 1,
                 })
                 self.assertEqual(second.receive_json()["type"], "runtime_state")
-                second.send_json({"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+                second.send_json({"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"})
                 self.assertEqual(second.receive_json()["type"], "scene_task_completed")
             self.assertEqual([m["type"] for m in bridge.sent], ["open_session", "scene_task_start"])
             self.assertFalse(bridge.closed)
@@ -1159,7 +1161,7 @@ class GuiTest(unittest.TestCase):
                 )
                 self.assertEqual(first.receive_json()["type"], "session_ready")
                 first.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 self.assertEqual(first.receive_json()["phase"], "starting")
 
@@ -1205,7 +1207,7 @@ class GuiTest(unittest.TestCase):
                 )
                 self.assertEqual(first.receive_json()["type"], "session_ready")
                 first.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 self.assertEqual(first.receive_json()["phase"], "starting")
 
@@ -1248,7 +1250,7 @@ class GuiTest(unittest.TestCase):
                 first.send_json({"type": "open_session", "session_id": "shared", "attachment_id": "page-1"})
                 self.assertEqual(first.receive_json()["type"], "session_ready")
                 first.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 self.assertEqual(first.receive_json()["phase"], "starting")
 
@@ -1307,7 +1309,7 @@ class GuiTest(unittest.TestCase):
                     "type": "open_session", "session_id": "shared", "attachment_id": "page-1",
                 })
                 self.assertNotIn("replayed", first.receive_json())
-                first.send_json({"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
+                first.send_json({"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"})
                 _wait_for(client, lambda: len(bridge.sent) == 2)
 
             with client.websocket_connect("/api/session") as second:
@@ -1417,7 +1419,7 @@ class GuiTest(unittest.TestCase):
                 first.send_json({"type": "open_session", "session_id": "one", "attachment_id": "page-1"})
                 self.assertEqual(first.receive_json()["type"], "session_ready")
                 first.send_json(
-                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_0_2_2.json"}
+                    {"type": "scene_task_start", "turn_id": "t1", "scene_input": "scene1_1.json"}
                 )
                 _wait_for(client, lambda: len(bridges[0].sent) == 2)
                 self.assertEqual(first.receive_json()["phase"], "starting")
@@ -1430,7 +1432,7 @@ class GuiTest(unittest.TestCase):
                         "session_ready",
                     )
                     second.send_json(
-                        {"type": "scene_task_start", "turn_id": "t2", "scene_input": "scene1_0_2_2.json"}
+                        {"type": "scene_task_start", "turn_id": "t2", "scene_input": "scene1_1.json"}
                     )
                     _wait_for(client, lambda: len(bridges[1].sent) == 2)
                     self.assertEqual(second.receive_json()["phase"], "starting")
@@ -1530,9 +1532,30 @@ class GuiTest(unittest.TestCase):
         self.assertNotIn("secret", json.dumps(body))
         self.assertIn("RADE_THIRD_API_KEY=secret", (self.config / ".env").read_text())
 
-    def test_run_memory_endpoint_is_not_available(self) -> None:
+    def test_memory_api_returns_run_documents(self) -> None:
+        memory = MemoryStore(self.config / "runs")
+        memory.write(
+            "files-run",
+            MemoryDocument(
+                facts=("This workspace uses FastAPI.",),
+                decisions=("Keep Bridge as the runtime boundary.",),
+            ),
+        )
+
         with self.client() as client:
-            self.assertEqual(client.get("/api/memory").status_code, 404)
+            response = client.get("/api/memory")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "runs": [{
+                "run_id": "files-run",
+                "memory": {
+                    "preferences": [],
+                    "facts": ["This workspace uses FastAPI."],
+                    "decisions": ["Keep Bridge as the runtime boundary."],
+                },
+            }],
+        })
 
     def test_searches_history_with_bounded_snippets_and_browser_offsets(self) -> None:
         session = Session("searchable")
@@ -1630,23 +1653,23 @@ class GuiTest(unittest.TestCase):
         startup = (self.root / "startup").resolve()
         directory = startup / "input"
         directory.mkdir(parents=True)
-        (directory / "scene1_1_2_2.json").write_text('{"P":[[0.5]],"v":[1]}', encoding="utf-8")
-        (directory / "scene1_0_2_2.json").write_text("[" + " " * 12_000 + "]", encoding="utf-8")
+        (directory / "scene1_2.json").write_text('{"P":[[0.5]],"v":[1]}', encoding="utf-8")
+        (directory / "scene1_1.json").write_text("[" + " " * 12_000 + "]", encoding="utf-8")
         (directory / "arbitrary.json").touch()
-        (directory / "scene1_2_2_2.json").mkdir()
+        (directory / "scene1_3.json").mkdir()
         (self.root / "input").mkdir()
-        (self.root / "input" / "scene2_0_2_2.json").touch()
+        (self.root / "input" / "scene2_1.json").touch()
 
         with patch.object(Path, "cwd", return_value=startup), self.client() as client:
-            self.assertEqual(client.get("/api/input-scenes").json(), ["scene1_0_2_2.json", "scene1_1_2_2.json"])
+            self.assertEqual(client.get("/api/input-scenes").json(), ["scene1_1.json", "scene1_2.json"])
             preview_url = "/api/input-scenes/preview"
-            preview = client.get(preview_url, params={"filename": "scene1_1_2_2.json"}).json()
+            preview = client.get(preview_url, params={"filename": "scene1_2.json"}).json()
             self.assertEqual(preview, {"text": '{"P":[[0.5]],"v":[1]}', "truncated": False})
-            preview = client.get(preview_url, params={"filename": "scene1_0_2_2.json"}).json()
+            preview = client.get(preview_url, params={"filename": "scene1_1.json"}).json()
             self.assertTrue(preview["truncated"])
             self.assertEqual(len(preview["text"]), 12_000)
-            self.assertEqual(client.get(preview_url, params={"filename": "scene2_0_2_2.json"}).status_code, 404)
-            self.assertEqual(client.get(preview_url, params={"filename": "../input/scene1_1_2_2.json"}).status_code, 400)
+            self.assertEqual(client.get(preview_url, params={"filename": "scene2_1.json"}).status_code, 404)
+            self.assertEqual(client.get(preview_url, params={"filename": "../input/scene1_2.json"}).status_code, 400)
 
     def test_run_files_listing_rejects_traversal(self) -> None:
         with self.client() as client:

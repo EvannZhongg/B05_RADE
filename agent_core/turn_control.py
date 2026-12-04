@@ -41,11 +41,6 @@ class UserSteeringMailbox:
             self._items.clear()
             return items
 
-    @property
-    def has_pending(self) -> bool:
-        with self._lock:
-            return bool(self._items)
-
     def drain_or_close(self) -> tuple[UserSteer, ...]:
         """Drain pending steering, or atomically close an empty mailbox."""
         with self._lock:
@@ -87,10 +82,6 @@ class TurnControl:
             if self._cancelled or self._finished:
                 return ()
             return self._steering.drain()
-
-    @property
-    def has_pending_steering(self) -> bool:
-        return self._steering.has_pending
 
     def finish(self) -> tuple[UserSteer, ...]:
         with self._lock:

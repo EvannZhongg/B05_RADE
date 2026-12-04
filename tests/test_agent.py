@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+from agent_core.memory import MemoryDocument
 from agent_core.mcp.manager import McpServerInstructions
 from agent_core.plan import PlanSnapshot, PlanStep
 from agent_core.prompting import render_system_prompt
@@ -239,6 +240,7 @@ class AgentTest(unittest.TestCase):
                     context = ContextManager(
                         provider, session, system_prompt, CONSOLIDATOR_PROMPT,
                         AGENT_CONFIG,
+                        memory_context=MemoryDocument(facts=("A remembered fact.",)),
                     )
                     request = context.build_request(tool_set(EchoTool(), session=session).definitions)
                     self.assertTrue(request.messages)
@@ -500,6 +502,7 @@ class AgentTest(unittest.TestCase):
         context = ContextManager(
             provider, session, system_prompt, CONSOLIDATOR_PROMPT,
             replace(AGENT_CONFIG, context=ContextCompressionConfig(keep_recent_units=2)),
+            memory_context=MemoryDocument(facts=("Persistent memory fact.",)),
         )
         tools = (
             ToolDefinition("echo", "Echo text", {"type": "object"}),
@@ -522,6 +525,7 @@ class AgentTest(unittest.TestCase):
         self.assertIs(compressed.messages[-3], session.items[3])
         self.assertIs(compressed.messages[-2], session.items[4])
         self.assertIn("[Archived Context Summary]", compressed.messages[0].content)
+        self.assertIn("Persistent memory fact.", compressed.messages[0].content)
         self.assertIn("[Lossless User Anchors]", compressed.messages[1].content)
         self.assertIn("[Current Plan]", original.messages[-1].content)
         self.assertNotIn("[Current Plan]", str(compressed.messages))

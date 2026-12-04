@@ -16,10 +16,11 @@
 1. 在已安装 RADE 的 Python 环境中安装 `requirements.txt`。
 2. 将本目录复制到 `.RADE/plugins/repo-review-kit/`。
 3. 将 `mcp/servers.json` 和 `hooks/hooks.json` 中的 `command` 指向对应 Python 解释器。
-4. 在 `agent_config.json` 中启用 `main_agent.tools.subagent`、`main_agent.tools.read_skill` 和 `mcp.enabled`。
+4. 在 `agent_config.json` 中启用 `main_agent.tools.subagent` 和 `mcp.enabled`。
 5. 执行 `/refresh` 重新装配插件，再要求使用 `repo-review-kit:code-review` 检查 Python 文件。
 
 `/refresh` 不负责复制或安装文件。修改组件声明、代码或 `enabled` 后也用它重新加载。
+静态校验：`python <plugin-creator目录>/scripts/validate_plugin.py <本插件目录>`。
 
 将 `examples/` 中的规则复制到 Workspace 的 `.RADE/hookify.<name>.json` 即可启用；
 每次 Hook 都重新读取规则，无需刷新。规则格式见 `skills/writing-rules/SKILL.md`。

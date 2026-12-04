@@ -96,7 +96,7 @@ class BridgeTestCase(unittest.TestCase):
             bridge = Bridge(stdin, stdout)
         inputs = config_directory / "input"
         inputs.mkdir(exist_ok=True)
-        scene = inputs / "scene1_0_2_2.json"
+        scene = inputs / "scene1_1.json"
         if not scene.exists():
             scene.write_text('{"P":[[0.5,0],[0.5,1]],"v":[10,3]}', encoding="utf-8")
         self.addCleanup(bridge.close)
@@ -125,6 +125,7 @@ def open_session_message(
             "Role {{role}}: {{role_description}}"
         ),
         "Consolidator.md": "Consolidate the conversation.",
+        "RunMemory.md": "Reconcile workspace memory as JSON.",
     }.items():
         path = prompts / filename
         if not path.exists():
@@ -173,15 +174,3 @@ def open_session_message(
         "session_id": None,
         **extra,
     }
-
-
-def background_results(session):
-    """Read evaluated job messages actually delivered to the Agent."""
-    results = {}
-    for item in session.items:
-        if item.origin == "job_result":
-            for block in item.content.split("\n\n"):
-                header, payload = block.split("\nresult: ", 1)
-                job_id = header.split("job_id: ", 1)[1].splitlines()[0]
-                results[job_id] = json.loads(payload)["output"]
-    return results

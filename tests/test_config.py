@@ -8,13 +8,14 @@ from unittest.mock import patch
 
 from agent_core import DirectorySkillSource, SkillLoader, load_agent_config
 from agent_runtime.config import (
+    EXECUTION_CONFIG_FILENAMES,
     ModelConfig,
     default_config_directory,
     initialize_config_directory,
     load_config,
     load_model_options,
     load_prompt_templates,
-    load_scene_task_config,
+    memory_store,
 )
 from agent_runtime.plugins import PluginManager
 
@@ -41,8 +42,8 @@ class ConfigTest(unittest.TestCase):
             content = json.dumps({
                 "main_agent": {"provider": "first"},
                 "providers": {
-                    "first": {"model": "openai/first", "api_key": "${FIRST_KEY}"},
-                    "second": {"model": "openai/second", "api_key": "${SECOND_KEY}"},
+                    "first": {"model": "openai/first", "key": "${FIRST_KEY}"},
+                    "second": {"model": "openai/second", "key": "${SECOND_KEY}"},
                 },
             })
             path.write_text(content, encoding="utf-8")
@@ -52,7 +53,7 @@ class ConfigTest(unittest.TestCase):
                 ))
                 selected = load_config(path, provider="second")
                 self.assertEqual(selected.model, "openai/second")
-                self.assertEqual(selected.api_key, "secret")
+                self.assertEqual(selected.key, "secret")
                 with self.assertRaisesRegex(ValueError, "FIRST_KEY"):
                     load_config(path)
                 with self.assertRaisesRegex(ValueError, "not configured"):
@@ -67,42 +68,13 @@ class ConfigTest(unittest.TestCase):
                 Path("/project/.RADE"),
             )
 
+    def test_memory_paths_are_derived_in_one_place(self) -> None:
+        store = memory_store(Path("/config"))
 
-    def test_scene_experience_switch_is_runtime_configuration(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "agent_config.json"
-            for document, enabled in (({}, True), ({"memory": {"enabled": False}}, False)):
-                path.write_text(json.dumps(document), encoding="utf-8")
-                self.assertEqual(load_scene_task_config(path).memory_enabled, enabled)
-            for memory in (False, {"enabled": "yes"}, {"enabled": 1}):
-                with self.subTest(memory=memory):
-                    path.write_text(json.dumps({"memory": memory}), encoding="utf-8")
-                    with self.assertRaises(ValueError):
-                        load_scene_task_config(path)
-
-    def test_scene_experience_input_budget(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "agent_config.json"
-            path.write_text('{}', encoding="utf-8")
-            self.assertEqual(load_scene_task_config(path).memory_max_input_tokens, 16384)
-            path.write_text('{"memory":{"max_input_tokens":6000}}', encoding="utf-8")
-            self.assertEqual(load_scene_task_config(path).memory_max_input_tokens, 6000)
-            for limit in (True, 0, -1, 1.5, "6000", None):
-                path.write_text(json.dumps({"memory": {"max_input_tokens": limit}}), encoding="utf-8")
-                with self.assertRaisesRegex(ValueError, "memory.max_input_tokens"):
-                    load_scene_task_config(path)
-
-    def test_scene_experience_output_limit_defaults_to_null(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "agent_config.json"
-            for memory, expected in (({}, None), ({"max_generation_tokens": None}, None),
-                                     ({"max_generation_tokens": 32768}, 32768)):
-                path.write_text(json.dumps({"memory": memory}), encoding="utf-8")
-                self.assertEqual(load_scene_task_config(path).memory_max_generation_tokens, expected)
-            for limit in (True, False, 0, -1, 1.5, "8192"):
-                path.write_text(json.dumps({"memory": {"max_generation_tokens": limit}}), encoding="utf-8")
-                with self.assertRaisesRegex(ValueError, "memory.max_generation_tokens"):
-                    load_scene_task_config(path)
+        self.assertEqual(
+            store.runs_directory,
+            Path("/config/runs").resolve(),
+        )
 
     def test_initializes_packaged_default_configs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -119,25 +91,25 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "prompts" / "Soul.md",
                     config_directory / "prompts" / "SubAgent.md",
                     config_directory / "prompts" / "Consolidator.md",
+                    config_directory / "prompts" / "RunMemory.md",
+                    config_directory / "skills" / "plugin-creator",
+                    config_directory / "skills" / "skill-creator",
                 ),
             )
             provider_config = json.loads(created[0].read_text(encoding="utf-8"))
             agent_config = json.loads(created[1].read_text(encoding="utf-8"))
             self.assertEqual(
                 provider_config["main_agent"]["provider"],
-                "contest",
+                "qwen",
             )
             self.assertEqual(set(provider_config), {"main_agent", "providers"})
+            self.assertIn("openai", provider_config["providers"])
             self.assertEqual(
-                set(provider_config["providers"]),
-                {"contest"},
-            )
-            self.assertEqual(
-                provider_config["providers"]["contest"],
+                provider_config["providers"]["qwen"],
                 {
-                    "model": "${LLM_MODEL}",
-                    "base_url": "${LLM_BASE_URL}",
-                    "api_key": "${LLM_API_KEY}",
+                    "model": "qwen3.8-27b",
+                    "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "key": "${DASHSCOPE_API_KEY}",
                     "api": "chat_completions",
                     "max_context_tokens": 131072,
                 },
@@ -170,12 +142,18 @@ class ConfigTest(unittest.TestCase):
             self.assertIn("maximizes expected completed task value", prompts.system)
             self.assertIn("{{role}}", prompts.subagent)
             self.assertIn("compact replacement checkpoint", prompts.consolidator)
+            self.assertIn("current run", prompts.run_memory)
+            skill_directory = config_directory / "skills" / "skill-creator"
+            self.assertTrue((skill_directory / "SKILL.md").is_file())
+            self.assertTrue((skill_directory / "license.txt").is_file())
+            self.assertTrue((skill_directory / "scripts" / "init_skill.py").is_file())
+            self.assertTrue((skill_directory / "scripts" / "quick_validate.py").is_file())
             self.assertEqual(
-                SkillLoader().load((DirectorySkillSource(config_directory / "skills"),)).names,
-                (),
+                SkillLoader().load(
+                    (DirectorySkillSource(config_directory / "skills"),)
+                ).names,
+                ("plugin-creator", "skill-creator"),
             )
-            self.assertFalse(agent_config["main_agent"]["tools"]["update_plan"])
-            self.assertFalse(agent_config["main_agent"]["tools"]["read_skill"])
             plugins = PluginManager.discover(config_directory / "plugins")
             self.assertEqual(plugins.warnings, ())
             self.assertEqual(plugins.plugins, ())
@@ -192,7 +170,7 @@ class ConfigTest(unittest.TestCase):
             provider_path = config_directory / "provider_config.json"
             provider_path.write_text("custom", encoding="utf-8")
 
-            existing_skill = config_directory / "skills" / "custom"
+            existing_skill = config_directory / "skills" / "skill-creator"
             existing_skill.mkdir(parents=True)
             skill_path = existing_skill / "SKILL.md"
             skill_path.write_text("custom skill", encoding="utf-8")
@@ -215,6 +193,8 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "agent_config.json",
                     config_directory / "prompts" / "SubAgent.md",
                     config_directory / "prompts" / "Consolidator.md",
+                    config_directory / "prompts" / "RunMemory.md",
+                    config_directory / "skills" / "plugin-creator",
                 ),
             )
             self.assertEqual(
@@ -234,6 +214,84 @@ class ConfigTest(unittest.TestCase):
             )
             self.assertFalse((existing_skill / "scripts").exists())
 
+    def test_initializes_only_first_level_skill_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            defaults = root / "defaults"
+            defaults.mkdir()
+            for filename in EXECUTION_CONFIG_FILENAMES:
+                (defaults / filename).write_text("{}", encoding="utf-8")
+            prompts = defaults / "prompts_template"
+            prompts.mkdir()
+            for filename in (
+                "Soul.md", "SubAgent.md", "Consolidator.md",
+                "RunMemory.md",
+            ):
+                (prompts / filename).write_text(filename, encoding="utf-8")
+
+            direct = defaults / "skills" / "direct"
+            direct.mkdir(parents=True)
+            (direct / "SKILL.md").write_text("direct", encoding="utf-8")
+            nested = defaults / "skills" / "group" / "nested"
+            nested.mkdir(parents=True)
+            (nested / "SKILL.md").write_text("nested", encoding="utf-8")
+            without_entrypoint = defaults / "skills" / "not-a-skill"
+            without_entrypoint.mkdir()
+            (without_entrypoint / "resource.txt").write_text(
+                "resource", encoding="utf-8"
+            )
+
+            config_directory = root / "RADE"
+            with patch(
+                "agent_runtime.config.files",
+                return_value=defaults,
+            ):
+                initialize_config_directory(config_directory)
+
+            self.assertTrue(
+                (config_directory / "skills" / "direct" / "SKILL.md").is_file()
+            )
+            self.assertFalse((config_directory / "skills" / "group").exists())
+            self.assertFalse(
+                (config_directory / "skills" / "not-a-skill").exists()
+            )
+
+    def test_installs_a_skill_without_caches_or_finder_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            defaults = root / "defaults"
+            defaults.mkdir()
+            for filename in EXECUTION_CONFIG_FILENAMES:
+                (defaults / filename).write_text("{}", encoding="utf-8")
+            prompts = defaults / "prompts_template"
+            prompts.mkdir()
+            for filename in (
+                "Soul.md", "SubAgent.md", "Consolidator.md",
+                "RunMemory.md",
+            ):
+                (prompts / filename).write_text(filename, encoding="utf-8")
+
+            packaged = defaults / "skills" / "demo"
+            scripts = packaged / "scripts"
+            cache = scripts / "__pycache__"
+            cache.mkdir(parents=True)
+            (cache / "helper.cpython-312.pyc").write_bytes(b"cache")
+            (scripts / "helper.py").write_text("print()", encoding="utf-8")
+            (packaged / "SKILL.md").write_text("demo", encoding="utf-8")
+            (packaged / ".DS_Store").write_bytes(b"finder")
+
+            config_directory = root / "RADE"
+            with patch(
+                "agent_runtime.config.files",
+                return_value=defaults,
+            ):
+                initialize_config_directory(config_directory)
+
+            installed = config_directory / "skills" / "demo"
+            self.assertTrue((installed / "scripts" / "helper.py").is_file())
+            self.assertFalse((installed / "scripts" / "__pycache__").exists())
+            self.assertFalse((installed / ".DS_Store").exists())
+
     def test_loads_selected_provider_from_json_and_env(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
@@ -244,12 +302,12 @@ class ConfigTest(unittest.TestCase):
                         "providers": {
                             "openai": {
                                 "model": "openai/test-model",
-                                "api_key": "${OPENAI_KEY}",
+                                "key": "${OPENAI_KEY}",
                             },
                             "deepseek": {
                                 "model": "deepseek/test-model",
-                                "base_url": "https://example.com",
-                                "api_key": "${DEEPSEEK_API_KEY}",
+                                "url": "https://example.com",
+                                "key": "${DEEPSEEK_API_KEY}",
                             },
                         },
                     }
@@ -266,8 +324,8 @@ class ConfigTest(unittest.TestCase):
                     load_config(path),
                     ModelConfig(
                         model="deepseek/test-model",
-                        base_url="https://example.com",
-                        api_key="secret",
+                        url="https://example.com",
+                        key="secret",
                         max_context_tokens=None,
                     ),
                 )
@@ -297,8 +355,8 @@ class ConfigTest(unittest.TestCase):
                 load_config(path),
                 ModelConfig(
                     model="gpt-6-astra",
-                    base_url=None,
-                    api_key=None,
+                    url=None,
+                    key=None,
                     max_context_tokens=None,
                     reasoning_effort="minimal",
                     reasoning_parameters={
@@ -354,8 +412,8 @@ class ConfigTest(unittest.TestCase):
                         "providers": {
                             "test": {
                                 "model": " openai/test-model ",
-                                "base_url": " https://example.com/v1 ",
-                                "api_key": " secret ",
+                                "url": " https://example.com/v1 ",
+                                "key": " secret ",
                             }
                         },
                     }
@@ -367,8 +425,8 @@ class ConfigTest(unittest.TestCase):
                 load_config(path),
                 ModelConfig(
                     model="openai/test-model",
-                    base_url="https://example.com/v1",
-                    api_key="secret",
+                    url="https://example.com/v1",
+                    key="secret",
                     max_context_tokens=None,
                 ),
             )
@@ -383,8 +441,8 @@ class ConfigTest(unittest.TestCase):
                         "providers": {
                             "local": {
                                 "model": "openai/local-model",
-                                "base_url": "http://localhost:8000/v1",
-                                "api_key": "local-key",
+                                "url": "http://localhost:8000/v1",
+                                "key": "local-key",
                             }
                         },
                     }
@@ -396,8 +454,8 @@ class ConfigTest(unittest.TestCase):
                 load_config(path),
                 ModelConfig(
                     model="openai/local-model",
-                    base_url="http://localhost:8000/v1",
-                    api_key="local-key",
+                    url="http://localhost:8000/v1",
+                    key="local-key",
                     max_context_tokens=None,
                 ),
             )
@@ -424,8 +482,8 @@ class ConfigTest(unittest.TestCase):
                 load_config(path),
                 ModelConfig(
                     model="openai/test-model",
-                    base_url=None,
-                    api_key=None,
+                    url=None,
+                    key=None,
                     max_context_tokens=128000,
                 ),
             )
@@ -477,7 +535,7 @@ class ConfigTest(unittest.TestCase):
                         "providers": {
                             "test": {
                                 "model": "test/model",
-                                "api_key": "${TEST_KEY}",
+                                "key": "${TEST_KEY}",
                             }
                         },
                     }

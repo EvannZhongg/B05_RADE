@@ -35,11 +35,10 @@ from .event_stream import EventStream
 class Bridge:
     def __init__(self, *, services: RuntimeServices,
                  input_directory: Path,
-                 send: Callable[[dict[str, object]], None],
-                 output_directory: Path | None = None) -> None:
+                 send: Callable[[dict[str, object]], None]) -> None:
         self._send = send
         self._input_directory = input_directory
-        self._output_directory = output_directory or input_directory.parent / "output"
+        self._output_directory = input_directory.parent / "output"
         self._event_lock = RLock()
         self._messages: Queue[dict[str, object] | BaseException | None] = Queue()
         self._stream = EventStream()
@@ -338,7 +337,7 @@ class Bridge:
             provider=message.get("provider"),
         )
         self._phase = "inactive"
-        self._runtime_warnings = ()
+        self._runtime_warnings = self.host.drain_recovery_warnings()
         self._jobs.clear()
         self._checkpoint_turn = None
         self._emit_session_snapshot(resumed=resumed)
@@ -386,7 +385,7 @@ class Bridge:
         self._jobs.clear()
         self._emit_runtime_state(
             "failed" if outcome.startup_failed else "idle",
-            runtime_warnings=outcome.runtime_warnings,
+            runtime_warnings=outcome.runtime_warnings + self.host.drain_recovery_warnings(),
         )
         status = outcome.task["status"]
         fields = {"turn_id": turn_id, "task": outcome.task}

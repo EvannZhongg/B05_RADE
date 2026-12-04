@@ -12,8 +12,6 @@ from pathlib import Path
 from .evaluation import evaluate
 from .experiments import ExperimentRecord
 from .scene import SceneState
-from .memory.search import explain_memory, search_memories
-from .memory.migrations import SCHEMA_VERSION, current_schema_version
 
 
 EXPECTED_VALUE_EFFECTS = ("improved", "regressed", "unchanged")
@@ -58,10 +56,9 @@ CREATE TABLE IF NOT EXISTS reflections (
     version INTEGER,
     scene_digest TEXT NOT NULL,
     direction TEXT,
-    payload TEXT NOT NULL
+    payload TEXT NOT NULL,
+    evidence_pair_key TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS reflection_evidence
-    ON reflections (knowledge_id, scene_digest, direction) WHERE version IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS reflection_version
     ON reflections (knowledge_id, version) WHERE version IS NOT NULL;
 
@@ -85,7 +82,24 @@ def _identifier(kind: str, value: object) -> str:
     return f"{kind}_{sha256(_encode(value).encode('utf-8')).hexdigest()}"
 
 
-def scene_scope(scene: SceneState) -> dict[str, str]:
+def _evidence_pair_key(source: dict, evidence: list[dict]) -> str:
+    """Identify one execution pair independently of comparison order or wording."""
+    scene_digest = source.get("scene_digest")
+    ids = [item.get("experiment_id") for item in evidence]
+    if (not isinstance(scene_digest, str) or not scene_digest
+            or len(ids) != 2 or any(not isinstance(item, str) or not item for item in ids)
+            or ids[0] == ids[1]):
+        raise ValueError("cannot recover experiment pair identity")
+    # Experiment IDs identify executions across scene tasks. Re-importing the
+    # same IDs under a fresh task or session cannot create new evidence.
+    return _identifier("evidence_pair", (scene_digest, sorted(ids)))
+
+
+def _normalized_evidence(evidence: list[dict]) -> list[dict]:
+    return sorted(evidence, key=lambda item: item["experiment_id"])
+
+
+def _scope(scene: SceneState) -> dict[str, str]:
     workers, tasks = len(scene.snapshot.P), len(scene.snapshot.v)
     density = scene.query("P.positive_fraction")
     assert isinstance(density, (int, float))
@@ -96,46 +110,10 @@ def scene_scope(scene: SceneState) -> dict[str, str]:
     }
 
 
-def profile_validation(profile: dict, observations: list[dict], scene_digest: str) -> dict:
-    """Separate measured scene applicability from loadable execution snapshots."""
-    current, shapes, failures, version_failures = set(), set(), set(), set()
-    for observation in observations:
-        details, result = observation["details"], observation["result_summary"]
-        shape = tuple(json.loads(details["scene_shape"])) if "scene_shape" in details else None
-        if (details.get("strategy_id") == profile["strategy_id"] and details.get("version") == profile["version"]
-                and result.get("status") in {"failed", "invalid"} and shape is not None):
-            version_failures.add(shape)
-        if any(details.get(key) != profile[key] for key in ("strategy_id", "config_id", "version")):
-            continue
-        if json.loads(details.get("parameters", "{}")) != profile["parameters"] or int(details.get("seed", -1)) != profile["seed"]:
-            continue
-        status = result.get("status")
-        validated = status == "completed" and result.get("valid") is True
-        failed = status in {"failed", "invalid"}
-        if shape is not None:
-            if validated:
-                shapes.add(shape)
-            elif failed:
-                failures.add(shape)
-        if details.get("scene_digest") == scene_digest:
-            if validated:
-                current.add("validated")
-            elif failed:
-                current.add("failed")
-    return {
-        "current_scene": "conflicted" if len(current) > 1 else next(iter(current), "untested"),
-        "validated_shapes": [list(shape) for shape in sorted(shapes)],
-        "failed_shapes": [list(shape) for shape in sorted(failures)],
-        "version_failed_shapes": [list(shape) for shape in sorted(version_failures)],
-        "generalization": "unverified",
-    }
-
-
 def _profile(experiment: ExperimentRecord) -> dict:
     return {
         "strategy_id": experiment.strategy_id, "config_id": experiment.config_id,
         "version": experiment.version, "seed": experiment.seed,
-        "parameters": experiment.parameters,
     }
 
 
@@ -152,6 +130,8 @@ def _experiment_evidence(
     evidence = []
     for experiment_id in (proposal.reference_experiment_id, proposal.experiment_id):
         record, allocation = lookup(experiment_id)
+        if record.experiment_id != experiment_id:
+            raise ValueError(f"Experiment {experiment_id} lookup returned a different experiment identity")
         if record.task_id != source.task_id or record.scene_digest != source.scene_digest:
             raise ValueError(f"Experiment {experiment_id} must belong to the current scene task")
         if record.status != "completed" or record.valid is not True or allocation is None:
@@ -175,10 +155,32 @@ class KnowledgeService:
         self._database = database
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._database)
+        connection = sqlite3.connect(self._database, timeout=5.0)
         try:
-            connection.executescript(_SCHEMA)
+            # executescript commits an existing transaction. Keep schema migration,
+            # backfill, and index replacement in one write transaction instead.
+            connection.execute("BEGIN IMMEDIATE")
+            for statement in _SCHEMA.split(";"):
+                if statement.strip():
+                    connection.execute(statement)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(reflections)")}
+            if "evidence_pair_key" not in columns:
+                connection.execute("ALTER TABLE reflections ADD COLUMN evidence_pair_key TEXT")
+            rows = connection.execute(
+                "SELECT reflection_id,payload FROM reflections "
+                "WHERE version IS NOT NULL AND evidence_pair_key IS NULL"
+            ).fetchall()
+            for reflection_id, text in rows:
+                payload = json.loads(text)
+                key = _evidence_pair_key(payload["source"], payload["evidence"])
+                connection.execute("UPDATE reflections SET evidence_pair_key=? WHERE reflection_id=?",
+                                   (key, reflection_id))
+            connection.execute("DROP INDEX IF EXISTS reflection_evidence")
+            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS reflection_evidence_pair "
+                               "ON reflections(evidence_pair_key) WHERE version IS NOT NULL")
+            connection.commit()
         except BaseException:
+            connection.rollback()
             connection.close()
             raise
         return connection
@@ -194,13 +196,14 @@ class KnowledgeService:
             observed = _compare(alternative["expected_value"], reference["expected_value"])
             reflection.update(evidence=evidence, observed_effect=observed)
             if reference["profile"] == alternative["profile"]:
-                raise ValueError("Compare two different effective strategy configurations")
+                raise ValueError("Compare two different strategy profiles")
             if observed != proposal.expected_value_effect:
                 raise ValueError(f"Claimed effect {proposal.expected_value_effect}, measured effect {observed}")
         except (ValueError, OverflowError) as error:
             reflection.update(status="rejected", reason=str(error))
         else:
             reflection.update(status="verified")
+            reflection["evidence_pair_key"] = _evidence_pair_key(reflection["source"], evidence)
 
         reflection_id = _identifier("reflection", reflection)
         reflection["reflection_id"] = reflection_id
@@ -212,32 +215,49 @@ class KnowledgeService:
             if existing is not None:
                 return json.loads(existing[0])
 
-            knowledge_id, version, direction_for_storage = None, None, None
+            knowledge_id, version, direction_for_storage, pair_for_storage = None, None, None, None
             if reflection["status"] == "verified":
                 # Reversing the submitted comparison must not create a second knowledge entry.
                 first, second = sorted(evidence, key=lambda item: _encode(item["profile"]))
                 reference, alternative = first["profile"], second["profile"]
                 direction = _compare(second["expected_value"], first["expected_value"])
-                scope = scene_scope(scene)
+                scope = _scope(scene)
                 knowledge_id = _identifier("knowledge", (scope, reference, alternative))
+                pair = reflection["evidence_pair_key"]
                 prior = db.execute(
-                    """SELECT reflection_id, version FROM reflections
-                       WHERE knowledge_id = ? AND scene_digest = ? AND direction = ?
-                       AND version IS NOT NULL""",
-                    (knowledge_id, source.scene_digest, direction),
+                    "SELECT reflection_id,knowledge_id,version,direction,payload FROM reflections "
+                    "WHERE evidence_pair_key=? AND version IS NOT NULL", (pair,)
                 ).fetchone()
+                # Reusing either experiment in another pair cannot establish a new
+                # independent execution, even if a caller supplies a fresh task ID.
+                for previous_id, previous_text in db.execute(
+                    "SELECT reflection_id,payload FROM reflections WHERE version IS NOT NULL "
+                    "AND evidence_pair_key<>?", (pair,)
+                ):
+                    previous = json.loads(previous_text)
+                    used = {item["experiment_id"] for item in previous["evidence"]}
+                    if used & {item["experiment_id"] for item in evidence}:
+                        raise ValueError("experiment identity already belongs to another evidence pair")
                 if prior is None:
                     knowledge = self._revise(db, knowledge_id, scope, reference, alternative, direction)
                     version = knowledge["version"]
                     direction_for_storage = direction
+                    pair_for_storage = pair
                     reflection.update(knowledge_id=knowledge_id, knowledge_version=version)
                 else:
+                    previous = json.loads(prior[4])
+                    if (prior[1] != knowledge_id or prior[3] != direction
+                            or _normalized_evidence(previous["evidence"]) != _normalized_evidence(evidence)):
+                        raise ValueError("experiment pair conflicts with an earlier authoritative observation")
                     reflection.update(
-                        knowledge_id=knowledge_id, knowledge_version=prior[1], duplicate_of=prior[0],
+                        knowledge_id=knowledge_id, knowledge_version=prior[2], duplicate_of=prior[0],
                     )
             db.execute(
-                "INSERT INTO reflections VALUES (?, ?, ?, ?, ?, ?)",
-                (reflection_id, knowledge_id, version, source.scene_digest, direction_for_storage, _encode(reflection)),
+                "INSERT INTO reflections "
+                "(reflection_id,knowledge_id,version,scene_digest,direction,payload,evidence_pair_key) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (reflection_id, knowledge_id, version, source.scene_digest, direction_for_storage,
+                 _encode(reflection), pair_for_storage),
             )
         return reflection
 
@@ -262,34 +282,10 @@ class KnowledgeService:
         )
         return knowledge
 
-    def search(self, scene: SceneState, *, query: str = "", limit: int = 5) -> dict:
-        if not isinstance(query, str) or len(query) > 500:
-            raise ValueError("query must be text of at most 500 characters")
-        knowledge = self._query_comparisons(scene, limit=limit)
-        return {"knowledge": knowledge, "memories": search_memories(self._database, scene_scope(scene), query, limit)}
-
-    def strategy_observations(self, profile: dict) -> list[dict]:
-        """Return execution evidence, not an inferred guarantee of generalization."""
-        if current_schema_version(self._database) != SCHEMA_VERSION:
-            return []
-        with closing(sqlite3.connect(self._database)) as db:
-            rows = db.execute(
-                """SELECT s.payload_json, t.payload_json FROM interaction_events s
-                   JOIN interaction_events t ON t.scene_run_id = s.scene_run_id
-                     AND json_extract(t.payload_json, '$.job_id') = json_extract(s.payload_json, '$.job_id')
-                   WHERE s.event_type = 'job_submitted' AND t.event_type = 'job_completed'
-                     AND json_extract(s.payload_json, '$.details.strategy_id') = ?
-                     AND json_extract(s.payload_json, '$.details.version') = ?""",
-                (profile["strategy_id"], profile["version"]),
-            ).fetchall()
-        return [{"details": json.loads(submitted)["details"],
-                 "result_summary": json.loads(terminal).get("result_summary") or {}}
-                for submitted, terminal in rows]
-
-    def _query_comparisons(self, scene: SceneState, *, limit: int) -> list[dict]:
+    def query(self, scene: SceneState, *, limit: int = 5) -> list[dict]:
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("limit must be an integer between 1 and 20")
-        scope = scene_scope(scene)
+        scope = _scope(scene)
         other_scale = "large" if scope["task_scale"] == "small" else "small"
         # Rank before checking status so a local conflict suppresses transfer for that strategy pair.
         with closing(self._connect()) as db:
@@ -319,8 +315,6 @@ class KnowledgeService:
         return [json.loads(payload) for payload, in rows]
 
     def explain(self, identifier: str, *, version: int | None = None) -> dict:
-        if identifier.startswith("memory_"):
-            return explain_memory(self._database, identifier, version)
         with closing(self._connect()) as db:
             if identifier.startswith("reflection_"):
                 if version is not None:

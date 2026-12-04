@@ -9,6 +9,7 @@ from agent_core import (
     ContextWindow,
     HostCommandExecutor,
     JobManager,
+    MemoryManager,
     Workspace,
     RuntimeInstructions,
     SkillRegistry,
@@ -18,10 +19,8 @@ from agent_core.llm import LLMProvider
 from agent_core.hooks import HookRunner
 from agent_core.tools import ToolSet
 
-from .algorithm_tools import AlgorithmEditTool, AlgorithmWriteTool
-from .experiment_tools import ExperimentRunTool
-from .knowledge_tools import KnowledgeExplainTool, KnowledgeQueryTool, ReflectionProposeTool
-from .memory_summarizer import MemorySummarizer
+from .experiment_tools import ExperimentGetTool, ExperimentRunTool, StrategyListTool
+from .knowledge_tools import GraphKnowledgeQueryTool, KnowledgeExplainTool, KnowledgeQueryTool, ReflectionProposeTool
 from .scene_tool import QuerySceneTool, SceneToolContext
 
 if TYPE_CHECKING:
@@ -48,7 +47,7 @@ class ExecutionPlane:
     mcp: "McpClientManager"
     hooks: HookRunner = field(default_factory=HookRunner)
     role_tools: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    scene_memory: MemorySummarizer | None = None
+    memory: MemoryManager | None = None
     agent: Agent | None = None
     tool_context: SceneToolContext | None = None
     jobs: JobManager | None = None
@@ -59,12 +58,16 @@ class ExecutionPlane:
         return self.catalog.select(
             (
                 *self.agent_config.tools.enabled,
+                "read_skill",
+                "update_plan",
                 *self.mcp.tool_names,
+                "remember",
                 QuerySceneTool.name,
-                AlgorithmWriteTool.name,
-                AlgorithmEditTool.name,
+                StrategyListTool.name,
                 ExperimentRunTool.name,
+                ExperimentGetTool.name,
                 KnowledgeQueryTool.name,
+                GraphKnowledgeQueryTool.name,
                 ReflectionProposeTool.name,
                 KnowledgeExplainTool.name,
             ),
@@ -94,7 +97,7 @@ class ExecutionPlane:
         self.jobs = None
         self.agent = None
         self.tool_context = None
-        self.scene_memory = None
+        self.memory = None
         self.context_window = None
         try:
             if jobs is not None:

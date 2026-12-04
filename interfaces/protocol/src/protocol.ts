@@ -1,6 +1,6 @@
 // Public stdio Bridge protocol. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 10;
 
 export type JSONValue =
   | string
@@ -120,35 +120,15 @@ export type BackgroundJob = {
 
 export type SceneMode = 'norethink' | 'rethink';
 
-export type SceneExperience = {
-  status: 'processing' | 'completed' | 'empty' | 'failed' | 'skipped' | 'cancelled';
-  memory_ids: string[];
-  elapsed_seconds: number;
-  error: string | null;
-};
-
 export type SceneTask = {
   task_id: string;
   filename: string;
   mode: SceneMode;
   scene_digest?: string;
-  /** Time until allocation delivery, before archival and experience extraction. */
-  solving_elapsed_seconds?: number;
-  experience?: SceneExperience;
-  reflection?: {
-    status: 'skipped' | 'running' | 'completed' | 'stopped' | 'failed';
-    error: RuntimeFailure | null;
-    stop_reason: string | null;
-  };
 } & (
   | { status: 'running' }
   | { status: 'cancelled'; elapsed_seconds: number }
-  | { status: 'failed'; elapsed_seconds: number; error: RuntimeFailure }
-  | {
-      status: 'timed_out'; elapsed_seconds: number; error: RuntimeFailure;
-      output_path?: string; expected_value?: number; experiment_id?: string;
-      baseline_experiment_id?: string; baseline_expected_value?: number;
-    }
+  | { status: 'failed' | 'timed_out'; elapsed_seconds: number; error: RuntimeFailure }
   | { status: 'interrupted'; error: RuntimeFailure }
   | {
       status: 'completed'; elapsed_seconds: number; output_path: string;

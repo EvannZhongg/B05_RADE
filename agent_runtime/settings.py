@@ -25,7 +25,6 @@ from .config import (
     EXECUTION_CONFIG_FILENAMES,
     load_model_options,
     load_runtime_skills,
-    load_scene_task_config,
 )
 from .plugins import PluginManager
 
@@ -149,7 +148,6 @@ class SettingsStore:
         agent_document = _read_json(self.agent_path)
         default_provider, models = load_model_options(self.provider_path)
         agent_config = load_agent_config(self.agent_path)
-        scene_config = load_scene_task_config(self.agent_path)
         env = load_environment(self.directory)
         providers_value = provider_document.get("providers")
         assert isinstance(providers_value, dict)
@@ -158,12 +156,12 @@ class SettingsStore:
         for name, model in models.items():
             raw = providers_value[name]
             assert isinstance(raw, dict)
-            key_value = raw.get("api_key")
+            key_value = raw.get("key")
             reference = environment_reference(key_value)
             providers.append({
                 "id": name,
                 "model": model,
-                "url": raw.get("base_url"),
+                "url": raw.get("url"),
                 "max_context_tokens": raw.get("max_context_tokens"),
                 "reasoning_effort": raw.get("reasoning_effort"),
                 "reasoning_parameters": raw.get("reasoning_parameters", {}),
@@ -239,9 +237,8 @@ class SettingsStore:
                     }
                 },
                 "memory": {
-                    "enabled": scene_config.memory_enabled,
-                    "max_input_tokens": scene_config.memory_max_input_tokens,
-                    "max_generation_tokens": scene_config.memory_max_generation_tokens,
+                    "enabled": agent_config.memory.enabled,
+                    "max_tokens": agent_config.memory.max_tokens,
                 },
                 "subagent_roles": {
                     name: {
@@ -343,9 +340,9 @@ class SettingsStore:
         entry: dict[str, object] = dict(existing or {})
         entry["model"] = model.strip()
         if url is None:
-            entry.pop("base_url", None)
+            entry.pop("url", None)
         else:
-            entry["base_url"] = url.strip()
+            entry["url"] = url.strip()
         if context_limit is None:
             entry.pop("max_context_tokens", None)
         else:
@@ -367,7 +364,7 @@ class SettingsStore:
                 entry["api"] = api
 
         action = api_key["action"]
-        old_key = entry.get("api_key")
+        old_key = entry.get("key")
         old_reference = environment_reference(old_key)
         if action == "set":
             value = api_key.get("value")
@@ -376,9 +373,9 @@ class SettingsStore:
             if "\n" in value or "\r" in value:
                 raise ValueError("api_key.value must not contain line breaks")
             env_name = old_reference or self._provider_env_name(provider_id)
-            entry["api_key"] = f"${{{env_name}}}"
+            entry["key"] = f"${{{env_name}}}"
         elif action == "clear":
-            entry.pop("api_key", None)
+            entry.pop("key", None)
 
         providers[provider_id] = entry
         if payload.get("set_default") is True:
@@ -498,13 +495,13 @@ class SettingsStore:
                     raise ValueError(f"invalid provider id: {provider}")
                 if not isinstance(value, dict):
                     raise ValueError(f"provider '{provider}' must be an object")
-                url = value.get("base_url")
-                key = value.get("api_key")
+                url = value.get("url")
+                key = value.get("key")
                 limit = value.get("max_context_tokens")
                 if url is not None and (not isinstance(url, str) or not url.strip()):
-                    raise ValueError(f"provider '{provider}' base_url must be a non-empty string")
+                    raise ValueError(f"provider '{provider}' url must be a non-empty string")
                 if key is not None and (not isinstance(key, str) or not key.strip()):
-                    raise ValueError(f"provider '{provider}' api_key must be a non-empty string")
+                    raise ValueError(f"provider '{provider}' key must be a non-empty string")
                 if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
                     raise ValueError(f"provider '{provider}' max_context_tokens must be positive")
                 effort = value.get("reasoning_effort")
@@ -530,7 +527,6 @@ class SettingsStore:
             with os.fdopen(descriptor, "w", encoding="utf-8") as file:
                 json.dump(document, file)
             load_agent_config(path)
-            load_scene_task_config(path)
         finally:
             path.unlink(missing_ok=True)
 

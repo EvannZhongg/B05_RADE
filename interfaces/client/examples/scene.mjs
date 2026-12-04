@@ -22,9 +22,6 @@ const client = new BridgeClient({
       client.send({ type: 'scene_task_start', turn_id: randomUUID(), scene_input: filename }, 'main');
     }
     if (message.type === 'assistant_delta') process.stdout.write(message.text);
-    if (message.type === 'scene_task_timed_out' && message.task.output_path) {
-      console.log('\n' + message.task.output_path);
-    }
     if (message.type === 'fatal' || message.type === 'scene_task_failed' || message.type === 'scene_task_timed_out' || message.type === 'session_open_failed') {
       console.error(message.error);
       process.exitCode = 1;

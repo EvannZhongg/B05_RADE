@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowLeft, Boxes, Check, ChevronRight, CircleAlert, KeyRound, Plus, RefreshCw, Save, Search } from "lucide-react";
-import { get, put, type SettingsSnapshot } from "./api";
+import { ArrowLeft, Boxes, Check, ChevronRight, CircleAlert, FolderKanban, KeyRound, Plus, RefreshCw, Save, Search } from "lucide-react";
+import { get, put, type MemoryDocument, type MemorySnapshot, type SettingsSnapshot } from "./api";
 
-export type SettingsSection = "providers" | "agent" | "skills" | "plugins" | "mcp";
+export type SettingsSection = "providers" | "agent" | "memory" | "skills" | "plugins" | "mcp";
 
 const sectionLabels: Record<SettingsSection, string> = {
   providers: "Providers",
   agent: "Agent",
+  memory: "Memory",
   skills: "Skills",
   plugins: "Plugins",
   mcp: "MCP",
@@ -17,6 +18,7 @@ export function Settings({ section, onClose, onChanged }: { section: SettingsSec
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [memoryRefresh, setMemoryRefresh] = useState(0);
 
   async function refresh() {
     try {
@@ -30,7 +32,7 @@ export function Settings({ section, onClose, onChanged }: { section: SettingsSec
   }
 
   useEffect(() => {
-    void refresh();
+    if (section !== "memory") void refresh();
   }, [section]);
 
   async function saveProvider(id: string, payload: unknown) {
@@ -63,11 +65,11 @@ export function Settings({ section, onClose, onChanged }: { section: SettingsSec
   return <section className="settings-shell">
     <header className="settings-header">
       <h1>{sectionLabels[section]}</h1>
-      <div className="settings-header-actions"><button className="secondary-button" onClick={() => void refresh()} disabled={saving}><RefreshCw size={14} /> 刷新</button><button className="settings-back" onClick={onClose}><ArrowLeft size={14} /> 返回对话</button></div>
+      <div className="settings-header-actions"><button className="secondary-button" onClick={() => section === "memory" ? setMemoryRefresh((value) => value + 1) : void refresh()} disabled={saving}><RefreshCw size={14} /> 刷新</button><button className="settings-back" onClick={onClose}><ArrowLeft size={14} /> 返回对话</button></div>
     </header>
     {error && <div className="settings-error" role="alert"><CircleAlert size={15} /><span>{error}</span></div>}
     <div className="settings-layout"><main className="settings-content">
-        {!settings ? <LoadingState /> : section === "providers" ? <ProviderSettings settings={settings!} selected={selected} onSelect={setSelected} saving={saving} onSave={saveProvider} />
+        {!settings && section !== "memory" ? <LoadingState /> : section === "memory" ? <MemorySettings refreshVersion={memoryRefresh} /> : section === "providers" ? <ProviderSettings settings={settings!} selected={selected} onSelect={setSelected} saving={saving} onSave={saveProvider} />
           : section === "agent" ? <AgentSettingsForm key={settings!.revision} settings={settings!} saving={saving} onSave={saveAgent} />
           : section === "skills" ? <DetailCollection eyebrow="Skill library" items={settings!.skills.map((item) => ({ id: item.id, title: item.name, subtitle: `${item.source} · ${item.path}`, body: item.content, status: "Available" }))} selected={selected} onSelect={setSelected} empty="没有发现 Skill。" />
           : section === "plugins" ? <DetailCollection eyebrow="Plugin catalog" items={settings!.plugins.map((item) => ({ id: item.name, title: item.name, subtitle: item.description ?? item.path, status: item.enabled ? "Enabled" : "Disabled", body: JSON.stringify({ version: item.version, capabilities: item.capabilities, components: item.components, path: item.path }, null, 2) }))} selected={selected} onSelect={setSelected} empty="没有发现 Plugin。" />
@@ -80,6 +82,68 @@ export function Settings({ section, onClose, onChanged }: { section: SettingsSec
 
 function LoadingState() {
   return <div className="settings-loading"><span className="settings-loading-mark" /><span>Loading configuration</span></div>;
+}
+
+const memoryKinds: { key: keyof MemoryDocument; label: string }[] = [
+  { key: "preferences", label: "Preferences" },
+  { key: "facts", label: "Facts" },
+  { key: "decisions", label: "Decisions" },
+];
+
+function memoryEntryCount(memory: MemoryDocument) {
+  return memory.preferences.length + memory.facts.length + memory.decisions.length;
+}
+
+
+
+function MemoryDocumentView({ memory }: { memory: MemoryDocument }) {
+  if (memoryEntryCount(memory) === 0) return <p className="memory-empty">暂无记忆。</p>;
+  return <div className="memory-document">{memoryKinds.map(({ key, label }) => memory[key].length > 0 && <section key={key} className="memory-group"><h4>{label}<span>{memory[key].length}</span></h4><ul>{memory[key].map((entry, index) => <li key={`${key}:${index}`}>{entry}</li>)}</ul></section>)}</div>;
+}
+
+function MemorySettings({ refreshVersion }: { refreshVersion: number }) {
+  const [snapshot, setSnapshot] = useState<MemorySnapshot>();
+  const [selected, setSelected] = useState("");
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setSnapshot(undefined);
+    get<MemorySnapshot>("/api/memory").then((value) => {
+      if (cancelled) return;
+      setSnapshot(value);
+      setSelected((current) => value.runs.some((item) => item.run_id === current) ? current : value.runs[0]?.run_id ?? "");
+      setError("");
+    }).catch((reason) => { if (!cancelled) setError(String(reason)); });
+    return () => { cancelled = true; };
+  }, [refreshVersion]);
+
+  const matches = useMemo(() => {
+    if (!snapshot) return [];
+    const normalized = query.trim().toLocaleLowerCase();
+    return normalized
+      ? snapshot.runs.filter((item) => item.run_id.toLocaleLowerCase().includes(normalized))
+      : snapshot.runs;
+  }, [query, snapshot]);
+  const visible = matches.slice(0, 50);
+  const selectedMemory = visible.find((item) => item.run_id === selected) ?? visible[0];
+
+  if (error) return <div className="settings-error memory-page-error" role="alert"><CircleAlert size={15} /><span>{error}</span></div>;
+  if (!snapshot) return <LoadingState />;
+  return <div className="memory-settings">
+    <SettingsCard title="运行记忆" description={`按 运行 隔离的长期事实与决定，共 ${snapshot.runs.length} 个。`} action={<span className="memory-scope"><FolderKanban size={13} /> 运行</span>}>
+      {snapshot.runs.length === 0 ? <p className="memory-empty">暂无 运行记忆。</p> : <div className="memory-run-layout">
+        <aside className="memory-run-picker">
+          <label className="memory-search"><Search size={13} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索 运行 路径" /></label>
+          <div className="memory-match-count">{query ? `${matches.length} 个匹配结果` : `${snapshot.runs.length} 个 运行`}</div>
+          <div className="memory-run-list">{visible.map((item) => <button key={item.run_id} className={item.run_id === selectedMemory?.run_id ? "selected" : ""} title={item.run_id} onClick={() => setSelected(item.run_id)}><strong>{item.run_id}</strong><span>{memoryEntryCount(item.memory)}</span></button>)}{visible.length === 0 && <p>没有匹配的运行。</p>}</div>
+          {matches.length > 50 && <small className="memory-list-hint">仅显示前 50 个，请继续缩小搜索范围。</small>}
+        </aside>
+        <div className="memory-run-detail">{selectedMemory ? <><div className="memory-run-heading"><strong>{selectedMemory.run_id}</strong></div><MemoryDocumentView memory={selectedMemory.memory} /></> : <p className="memory-empty">请选择一个运行。</p>}</div>
+      </div>}
+    </SettingsCard>
+  </div>;
 }
 
 function SettingsCard({ title, description, action, children, className = "" }: { title: string; description?: string; action?: ReactNode; children: ReactNode; className?: string }) {
@@ -109,7 +173,7 @@ function ProviderForm({ provider, isDefault, saving, onSave }: { provider?: Sett
 function AgentSettingsForm({ settings, saving, onSave }: { settings: SettingsSnapshot; saving: boolean; onSave: (payload: unknown) => Promise<void> }) {
   const [agent, setAgent] = useState(() => structuredClone(settings.agent));
   const update = (changes: Partial<typeof agent>) => setAgent((current) => ({ ...current, ...changes }));
-  return <form className="agent-settings" onSubmit={(event) => { event.preventDefault(); void onSave(agent); }}><div className="settings-toolbar"><p>Changes apply when the next execution environment is created.</p><button className="primary-button" disabled={saving}><Save size={14} /> Save changes</button></div><SettingsCard title="Runtime limits" description="Keep loops bounded and reserve enough room for a complete response."><div className="settings-fields-grid three-columns"><Field label="Repeated tool calls"><input type="number" min="1" value={agent.max_same_tool_calls} onChange={(event) => update({ max_same_tool_calls: Number(event.target.value) })} /></Field><Field label="Output reserve"><input type="number" min="1" value={agent.output_reserve_tokens} onChange={(event) => update({ output_reserve_tokens: Number(event.target.value) })} /></Field><Field label="Generation limit"><input type="number" min="1" value={agent.max_generation_tokens ?? ""} onChange={(event) => update({ max_generation_tokens: event.target.value ? Number(event.target.value) : null })} placeholder="Unlimited" /></Field></div></SettingsCard><SettingsCard title="Context" description="Control when older context is compressed."><div className="settings-fields-grid"><Field label="Keep recent units"><input type="number" min="1" value={agent.context.compression.keep_recent_units} onChange={(event) => update({ context: { compression: { ...agent.context.compression, keep_recent_units: Number(event.target.value) } } })} /></Field><Field label="Experience input token limit"><input type="number" min="1" value={agent.memory.max_input_tokens} onChange={(event) => update({ memory: { ...agent.memory, max_input_tokens: Number(event.target.value) } })} /></Field><Field label="Experience output token limit"><input type="number" min="1" value={agent.memory.max_generation_tokens ?? ""} onChange={(event) => update({ memory: { ...agent.memory, max_generation_tokens: event.target.value ? Number(event.target.value) : null } })} placeholder="Unlimited" /></Field><Field label="Trigger ratio"><input type="number" min="0.01" max="0.99" step="0.01" value={agent.context.compression.trigger_ratio ?? ""} onChange={(event) => update({ context: { compression: { ...agent.context.compression, trigger_ratio: event.target.value ? Number(event.target.value) : null } } })} placeholder="Default" /></Field></div><div className="toggle-list"><Toggle checked={agent.context.compression.enabled} onChange={(checked) => update({ context: { compression: { ...agent.context.compression, enabled: checked } } })} label="Context compression" description="Summarize older context as the session approaches its limit." /><Toggle checked={agent.memory.enabled} onChange={(checked) => update({ memory: { ...agent.memory, enabled: checked } })} label="Scene experience" description="Extract evidence-linked experience after reflective scene tasks." /><Toggle checked={agent.mcp_enabled} onChange={(checked) => update({ mcp_enabled: checked })} label="MCP servers" description="Allow configured MCP servers to join the runtime." /></div></SettingsCard><SettingsCard title="Main agent tools" description="Choose the capabilities available to the primary agent."><div className="tool-grid">{Object.entries(agent.tools).map(([name, enabled]) => <Toggle key={name} compact checked={enabled} onChange={(checked) => update({ tools: { ...agent.tools, [name]: checked } })} label={name.replaceAll("_", " ")} />)}</div></SettingsCard><SettingsCard title="Sub-agent roles" description="Enable specialist roles and control their tool access.">{Object.entries(agent.subagent_roles).length ? Object.entries(agent.subagent_roles).map(([name, role]) => <div className="settings-role" key={name}><div className="role-heading"><Toggle checked={role.enabled} onChange={(checked) => update({ subagent_roles: { ...agent.subagent_roles, [name]: { ...role, enabled: checked } } })} label={name} description={role.description} /></div><Field label="Description"><input value={role.description} onChange={(event) => update({ subagent_roles: { ...agent.subagent_roles, [name]: { ...role, description: event.target.value } } })} /></Field><div className="tool-grid">{Object.entries(role.tools).map(([tool, enabled]) => <Toggle key={tool} compact checked={enabled} onChange={(checked) => update({ subagent_roles: { ...agent.subagent_roles, [name]: { ...role, tools: { ...role.tools, [tool]: checked } } } })} label={tool.replaceAll("_", " ")} />)}</div></div>) : <p className="settings-muted">没有配置 Sub-agent role。</p>}</SettingsCard></form>;
+  return <form className="agent-settings" onSubmit={(event) => { event.preventDefault(); void onSave(agent); }}><div className="settings-toolbar"><p>Changes apply when the next execution environment is created.</p><button className="primary-button" disabled={saving}><Save size={14} /> Save changes</button></div><SettingsCard title="Runtime limits" description="Keep loops bounded and reserve enough room for a complete response."><div className="settings-fields-grid three-columns"><Field label="Repeated tool calls"><input type="number" min="1" value={agent.max_same_tool_calls} onChange={(event) => update({ max_same_tool_calls: Number(event.target.value) })} /></Field><Field label="Output reserve"><input type="number" min="1" value={agent.output_reserve_tokens} onChange={(event) => update({ output_reserve_tokens: Number(event.target.value) })} /></Field><Field label="Generation limit"><input type="number" min="1" value={agent.max_generation_tokens ?? ""} onChange={(event) => update({ max_generation_tokens: event.target.value ? Number(event.target.value) : null })} placeholder="Unlimited" /></Field></div></SettingsCard><SettingsCard title="Context" description="Control when older context is compressed."><div className="settings-fields-grid"><Field label="Keep recent units"><input type="number" min="1" value={agent.context.compression.keep_recent_units} onChange={(event) => update({ context: { compression: { ...agent.context.compression, keep_recent_units: Number(event.target.value) } } })} /></Field><Field label="Trigger ratio"><input type="number" min="0.01" max="0.99" step="0.01" value={agent.context.compression.trigger_ratio ?? ""} onChange={(event) => update({ context: { compression: { ...agent.context.compression, trigger_ratio: event.target.value ? Number(event.target.value) : null } } })} placeholder="Default" /></Field></div><div className="toggle-list"><Toggle checked={agent.context.compression.enabled} onChange={(checked) => update({ context: { compression: { ...agent.context.compression, enabled: checked } } })} label="Context compression" description="Summarize older context as the session approaches its limit." /><Toggle checked={agent.memory.enabled} onChange={(checked) => update({ memory: { ...agent.memory, enabled: checked } })} label="Long-term memory" description="Retain preferences, facts, and decisions within the current run." /><Toggle checked={agent.mcp_enabled} onChange={(checked) => update({ mcp_enabled: checked })} label="MCP servers" description="Allow configured MCP servers to join the runtime." /></div><div className="settings-fields-grid"><Field label="运行记忆 budget"><input type="number" min="1" value={agent.memory.max_tokens} onChange={(event) => update({ memory: { ...agent.memory, max_tokens: Number(event.target.value) } })} /></Field></div></SettingsCard><SettingsCard title="Main agent tools" description="Choose the capabilities available to the primary agent."><div className="tool-grid">{Object.entries(agent.tools).map(([name, enabled]) => <Toggle key={name} compact checked={enabled} onChange={(checked) => update({ tools: { ...agent.tools, [name]: checked } })} label={name.replaceAll("_", " ")} />)}</div></SettingsCard><SettingsCard title="Sub-agent roles" description="Enable specialist roles and control their tool access.">{Object.entries(agent.subagent_roles).length ? Object.entries(agent.subagent_roles).map(([name, role]) => <div className="settings-role" key={name}><div className="role-heading"><Toggle checked={role.enabled} onChange={(checked) => update({ subagent_roles: { ...agent.subagent_roles, [name]: { ...role, enabled: checked } } })} label={name} description={role.description} /></div><Field label="Description"><input value={role.description} onChange={(event) => update({ subagent_roles: { ...agent.subagent_roles, [name]: { ...role, description: event.target.value } } })} /></Field><div className="tool-grid">{Object.entries(role.tools).map(([tool, enabled]) => <Toggle key={tool} compact checked={enabled} onChange={(checked) => update({ subagent_roles: { ...agent.subagent_roles, [name]: { ...role, tools: { ...role.tools, [tool]: checked } } } })} label={tool.replaceAll("_", " ")} />)}</div></div>) : <p className="settings-muted">没有配置 Sub-agent role。</p>}</SettingsCard></form>;
 }
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {

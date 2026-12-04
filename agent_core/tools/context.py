@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from ..skills import SkillRegistry
     from ..subagent import SubagentRuntime
     from ..jobs import JobManager
+    from ..memory import MemoryManager
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class ToolExecutionContext:
     cancellation: "CancellationSignal | None" = None
     skills: "SkillRegistry | None" = None
     plan: "PlanManager | None" = None
+    memory: "MemoryManager | None" = None
     hooks: "HookRunner | None" = None
     hook_invocation: "HookInvocation | None" = None
     on_hook_event: "Callable[[HookCompletedEvent], None] | None" = None

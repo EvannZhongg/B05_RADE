@@ -29,7 +29,7 @@ vi.mock('@rade/client', () => ({
       sent.push(message);
       sentChannels.push(channelId);
       if (message.type === 'list_input_scenes') {
-        setTimeout(() => emit({ type: 'input_scenes_listed', filenames: [sceneFilename, 'scene2_0_2_2.json'] }, channelId), 10);
+        setTimeout(() => emit({ type: 'input_scenes_listed', filenames: [sceneFilename, 'scene2_1.json'] }, channelId), 10);
       }
       if (autoReady && message.type === 'session_snapshot') {
         setTimeout(() => {
@@ -40,7 +40,7 @@ vi.mock('@rade/client', () => ({
       if (autoReady && message.type === 'open_session') {
         setTimeout(() => {
             emit({
-              type: 'session_ready', protocol_version: 11,
+              type: 'session_ready', protocol_version: 10,
               session_id: message.session_id ?? (channelId === 'session-1' ? 'sess-1234' : `sess-${channelId}`),
               provider: 'test',
               model: 'test/model',
@@ -74,7 +74,7 @@ vi.mock('@rade/client', () => ({
   },
 }));
 
-const sceneFilename = 'scene1_0_2_2.json';
+const sceneFilename = 'scene1_1.json';
 
 const { App } = await import('../src/app.js');
 
@@ -273,7 +273,7 @@ describe('App', () => {
   it('ignores a local path and submits only the scene selected from /input', async () => {
     const { stdin, lastFrame } = renderApp();
     await waitForReady(lastFrame);
-    await typeDraft(stdin, lastFrame, 'outside/scene1_0_2_2.json');
+    await typeDraft(stdin, lastFrame, 'outside/scene1_1.json');
     stdin.write('\r');
     await wait(30);
     expect(turns()).toHaveLength(0);
@@ -283,9 +283,9 @@ describe('App', () => {
     stdin.write('\r');
     await waitFor(() => expect(lastFrame()).toContain('❯ ' + sceneFilename));
     stdin.write('\u001b[B');
-    await waitFor(() => expect(lastFrame()).toContain('❯ scene2_0_2_2.json'));
+    await waitFor(() => expect(lastFrame()).toContain('❯ scene2_1.json'));
     stdin.write('\r');
-    await waitFor(() => expect(turns()[0]).toMatchObject({ scene_input: 'scene2_0_2_2.json', mode: 'norethink' }));
+    await waitFor(() => expect(turns()[0]).toMatchObject({ scene_input: 'scene2_1.json', mode: 'norethink' }));
   });
 
   it('keeps an opening draft without submitting before runtime synchronization', async () => {
@@ -298,7 +298,7 @@ describe('App', () => {
     expect(lastFrame()).toContain('/input');
 
     emit({
-      type: 'session_ready', protocol_version: 11,
+      type: 'session_ready', protocol_version: 10,
       session_id: 'sess-1234',
       provider: 'test',
       model: 'test/model',
@@ -356,7 +356,7 @@ describe('App', () => {
           { id: 'test', model: 'test/model', url: null, max_context_tokens: null, credential: { source: 'none', env_name: null, configured: false } },
           { id: 'second', model: 'test/second', url: null, max_context_tokens: null, credential: { source: 'none', env_name: null, configured: false } },
         ],
-        agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true, max_input_tokens: 16384, max_generation_tokens: null }, subagent_roles: {}, mcp_enabled: false },
+        agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true, max_tokens: 3000 }, subagent_roles: {}, mcp_enabled: false },
         skills: [], plugins: [], mcp_servers: [], plugin_agents: [], warnings: [],
       },
     });
@@ -378,7 +378,7 @@ describe('App', () => {
       settings: {
         revision: 'r1', config_directory: '/config', default_provider: 'test',
         providers: [{ id: 'test', model: 'test/model', url: null, max_context_tokens: null, credential: { source: 'none', env_name: null, configured: false } }],
-        agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true, max_input_tokens: 16384, max_generation_tokens: null }, subagent_roles: {}, mcp_enabled: false },
+        agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true, max_tokens: 3000 }, subagent_roles: {}, mcp_enabled: false },
         skills: [], plugins: [], mcp_servers: [], plugin_agents: [], warnings: [],
       },
     });
@@ -513,7 +513,7 @@ describe('App', () => {
     await wait(30);
     expect(turns()).toHaveLength(0);
     emit({
-      type: 'session_ready', protocol_version: 11, session_id: 'fresh',
+      type: 'session_ready', protocol_version: 10, session_id: 'fresh',
       provider: 'test', model: 'test/model', resumed: false, message_count: 0,
     });
     await waitFor(() => expect(sent.filter((m) => m.type === 'load_session')).toHaveLength(2));
@@ -534,7 +534,7 @@ describe('App', () => {
     expect(turns()[0].scene_input).toBe(sceneFilename);
 
     emit(snapshot);
-    emit({ type: 'scene_task_completed', turn_id: turns()[0].turn_id, task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_0_2_2.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
+    emit({ type: 'scene_task_completed', turn_id: turns()[0].turn_id, task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_1.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
     await waitForReady(lastFrame);
     await typeDraft(stdin, lastFrame, '/sessions');
     stdin.write('\r');
@@ -601,7 +601,7 @@ describe('App', () => {
       expect(turns().at(-1).scene_input).toBe(sceneFilename);
       expect(sentChannels[sent.lastIndexOf(turns().at(-1))]).toBe('session-1');
       emit(snapshot);
-      emit({ type: 'scene_task_completed', turn_id: turns().at(-1).turn_id, task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_0_2_2.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
+      emit({ type: 'scene_task_completed', turn_id: turns().at(-1).turn_id, task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_1.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
       await waitForReady(lastFrame);
     }
     expect(sent.filter((m) => m.type === 'load_session')).toHaveLength(1);
@@ -794,7 +794,7 @@ describe('App', () => {
       jobs: [],
       plan: null,
     });
-    emit({ type: 'scene_task_completed', turn_id: 't1', task: { task_id: 'task', filename: 'scene1_0_2_2.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_0_2_2.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
+    emit({ type: 'scene_task_completed', turn_id: 't1', task: { task_id: 'task', filename: 'scene1_1.json', mode: 'rethink', status: 'completed', elapsed_seconds: 1, output_path: 'output/rethink/scene1_1.json', expected_value: 8, baseline_expected_value: 7.5, experiment_id: 'candidate', baseline_experiment_id: 'baseline' }, usage: null });
 
     await waitFor(() => {
       expect(lastFrame()).toContain('completed answer');
@@ -827,7 +827,7 @@ describe('App', () => {
     ).toBe(2);
 
     emit({
-      type: 'session_ready', protocol_version: 11,
+      type: 'session_ready', protocol_version: 10,
       session_id: 'sess-1234',
       provider: 'test',
       model: 'test/model',

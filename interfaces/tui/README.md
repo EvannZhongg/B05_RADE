@@ -12,7 +12,7 @@ RADE
 
 ## 交互模型
 
-TUI 在启动或切换 Session 时先发送 `open_session`，收到首个 `runtime_state` 后才允许提交命令。从项目根目录启动 `RADE`，输入 `/input` 打开场景列表，用 `↑` / `↓` 选择并按 `Enter` 运行。场景文件位于启动目录的 `input/` 下，命名为 `scene<S>_<I>_<N>_<M>.json`，其中 `S` 为 1 或 2，`I` 为 0–4。切换会话工作区时继续使用同一个输入目录。
+TUI 在启动或切换 Session 时先发送 `open_session`，收到首个 `runtime_state` 后才允许提交命令。从项目根目录启动 `RADE`，输入 `/input` 打开场景列表，用 `↑` / `↓` 选择并按 `Enter` 运行。场景文件位于启动目录的 `input/` 下，命名为 `scene<S>_<I>.json`，其中 `S` 为 1 或 2，`I` 为 1–5。切换会话工作区时继续使用同一个输入目录。
 
 一个 TUI 持有一个常驻 Bridge 进程。每个已打开的 Session 分配独立通道与 Runtime，切换界面不会关闭其他会话的执行面或 MCP。切回已打开会话时使用 `session_snapshot` 取得原 Runtime 的权威快照，不重绑 Session 或重建 Agent；仅把当前通道的事件渲染到界面。关闭 TUI 时统一关闭进程及所有 Runtime。
 

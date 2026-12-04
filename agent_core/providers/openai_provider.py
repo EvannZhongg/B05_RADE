@@ -1,10 +1,7 @@
 """Native OpenAI wire protocols, shared by official and relay endpoints."""
 
-import json
 from importlib.metadata import version
 from typing import Callable
-from urllib.parse import urlsplit
-from uuid import uuid4
 
 import httpx
 from openai import APIConnectionError, APIError, APIStatusError, DefaultHttpxClient, OpenAI
@@ -26,16 +23,6 @@ from .http import shared_ssl_context
 
 
 class OpenAIProvider(ModelProvider):
-    @property
-    def supports_response_schema(self) -> bool:
-        name = model_name(self._model)
-        if name is not None and model_info(name):
-            return True
-        # Capability belongs to the model route; an arbitrary compatible relay is not sufficient.
-        return (self._model == "qwen3.8-27b" and self._api == "chat_completions"
-                and urlsplit(self._base_url or "").hostname == "dashscope.aliyuncs.com"
-                and urlsplit(self._base_url).path.rstrip("/") == "/compatible-mode/v1")
-
     @classmethod
     def model_info_for(cls, model: str, base_url: str | None = None) -> dict[str, object]:
         if is_deepseek(model):
@@ -59,7 +46,7 @@ class OpenAIProvider(ModelProvider):
             TokenCounter(model)
         resolved = api or ("chat_completions" if deepseek else "responses")
         with OpenAI(
-            api_key=uuid4().hex,
+            api_key="RADE-warmup",
             http_client=DefaultHttpxClient(verify=shared_ssl_context()),
         ) as client:
             # Resource properties import wire schemas but send no request.
@@ -127,7 +114,9 @@ class OpenAIProvider(ModelProvider):
                 },
             ) from error
         except (APIConnectionError, httpx.TransportError) as error:
-            raise self._stream_error("stream_transport_error", message=str(error)) from error
+            cause = error.__cause__
+            message = str(cause) if cause is not None and str(cause) else str(error)
+            raise self._stream_error("stream_transport_error", message=message) from error
         except APIError as error:
             raise self._stream_error("api_error", message=str(error), error=error.body) from error
 
@@ -161,13 +150,6 @@ class OpenAIProvider(ModelProvider):
             ]
         if request.max_generation_tokens is not None:
             arguments["max_output_tokens"] = request.max_generation_tokens
-        if request.response_schema is not None:
-            arguments["text"] = {"format": {
-                "type": "json_schema", "name": "structured_response", "strict": True,
-                "schema": request.response_schema,
-            }}
-        elif request.json_output:
-            arguments["text"] = {"format": {"type": "json_object"}}
 
         reasoning_text = ""
         completed = None
@@ -261,8 +243,6 @@ class OpenAIProvider(ModelProvider):
 
     def count_input_tokens(self, request: LLMRequest) -> int:
         messages = _request_messages(request)
-        if request.response_schema is not None:
-            messages.append({"role": "system", "content": json.dumps(request.response_schema, ensure_ascii=False)})
         tools = _request_tools(request)
         # Only the Chat serializer replays the display summary in
         # reasoning_content; Responses replays native reasoning items instead.
@@ -311,14 +291,6 @@ class OpenAIProvider(ModelProvider):
             arguments["tools"] = tools
         if request.max_generation_tokens is not None:
             arguments["max_tokens" if self._deepseek else "max_completion_tokens"] = request.max_generation_tokens
-        if request.response_schema is not None:
-            arguments["response_format"] = {
-                "type": "json_schema", "json_schema": {
-                    "name": "structured_response", "strict": True, "schema": request.response_schema,
-                },
-            }
-        elif request.json_output:
-            arguments["response_format"] = {"type": "json_object"}
         content = ""
         reasoning_text = ""
         calls = ToolCallStreamAssembler(self._model)

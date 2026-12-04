@@ -128,9 +128,21 @@ export class BridgeClient<Received = Incoming, Sent = Outgoing> {
     const pid = this.child.pid;
     if (pid === undefined) return;
     if (process.platform === 'win32') {
-      spawn('taskkill', ['/F', '/T', '/PID', String(pid)], {
+      const killer = spawn('taskkill', ['/F', '/T', '/PID', String(pid)], {
         windowsHide: true, stdio: 'ignore',
-      }).on('error', this.options.onProcessError);
+      });
+      killer.on('error', error => {
+        this.options.onProcessError(error);
+        if (!this.ended) this.child.kill('SIGKILL');
+      });
+      killer.on('close', code => {
+        if (code !== 0 && !this.ended) this.child.kill('SIGKILL');
+      });
+      // taskkill itself can stall or lack permission in restricted hosts.
+      const fallback = setTimeout(() => {
+        if (!this.ended) this.child.kill('SIGKILL');
+      }, 500);
+      fallback.unref();
     } else {
       try {
         process.kill(-pid, 'SIGKILL');

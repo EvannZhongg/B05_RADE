@@ -20,6 +20,7 @@ from .hooks import HookCompletedEvent
 from .config import (
     AgentConfig,
     ContextCompressionConfig,
+    MemoryConfig,
     ProviderRequestConfig,
     SubagentRoleConfig,
     load_agent_config,
@@ -48,6 +49,13 @@ from .jobs import (
 )
 from .llm import LLMProvider, LLMRequest, LLMResponse
 from .usage import CacheUsage, TokenUsage
+from .memory import (
+    MemoryCandidate,
+    MemoryDocument,
+    MemoryManager,
+    MemoryReconciler,
+    MemoryStore,
+)
 from .session import (
     Message,
     MessageOrigin,
@@ -89,6 +97,7 @@ from .tools import (
     MAX_TOOL_RESULT_CHARS,
     ReadFileTool,
     ReadSkillTool,
+    RememberTool,
     SearchFilesTool,
     ShellTool,
     SubagentTool,
@@ -176,6 +185,12 @@ __all__ = [
     "ListDirectoryTool",
     "MAX_PLAN_STEP_OUTCOME_CHARS",
     "MAX_TOOL_RESULT_CHARS",
+    "MemoryCandidate",
+    "MemoryConfig",
+    "MemoryDocument",
+    "MemoryManager",
+    "MemoryReconciler",
+    "MemoryStore",
     "McpConfig",
     "McpServerConfig",
     "McpTool",
@@ -193,6 +208,7 @@ __all__ = [
     "ProviderStreamError",
     "ReadFileTool",
     "ReadSkillTool",
+    "RememberTool",
     "ReasoningDeltaEvent",
     "RuntimeErrorInfo",
     "ShellLauncher",

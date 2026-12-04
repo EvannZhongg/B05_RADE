@@ -1,20 +1,24 @@
-"""Validate Runtime plugin package contracts."""
+"""Keep the portable authoring tools aligned with Runtime's package contract."""
 
 import json
+import locale
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from agent_core import SkillLoader
+from agent_core.tools import ROLE_TOOL_NAMES
 from agent_runtime.plugins import PluginLoader, PluginManager
-from tests.plugin_fixtures import write_agent, write_manifest, write_skill
+from tests.plugin_fixtures import SCRIPTS, validator, write_agent, write_manifest, write_skill
 
 
 class PluginContractTest(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def test_hook_contract(self) -> None:
+    def test_hook_contract_matches_portable_validator(self) -> None:
         manifest = write_manifest(self.root, "rules", components={"hooks": ["hooks.json"]})
         entry = {"name": "check", "command": "python", "args": ["", "same", "same"]}
         for document, valid in (
@@ -38,10 +42,13 @@ class PluginContractTest(unittest.TestCase):
         ):
             with self.subTest(document=document):
                 (manifest.parent / "hooks.json").write_text(json.dumps(document), encoding="utf-8")
+                errors, _ = validator.validate_plugin(manifest.parent)
                 _, warnings = PluginManager.discover(self.root).load_hooks()
+                self.assertEqual(not errors, valid, errors)
                 self.assertEqual(not warnings, valid, warnings)
 
-    def test_role_names_and_dynamic_references(self) -> None:
+    def test_role_names_and_dynamic_references_match(self) -> None:
+        self.assertEqual(validator.ROLE_TOOL_NAMES, ROLE_TOOL_NAMES)
         manifest = write_manifest(self.root, "review-kit", components={"agents": ["agents/reviewer.md"]})
         for tools, valid in (
             (None, True), ([], True), (["shell", "read_file"], True),
@@ -56,10 +63,12 @@ class PluginContractTest(unittest.TestCase):
             with self.subTest(tools=tools):
                 fields = "" if tools is None else f"tools: {json.dumps(tools)}\n"
                 write_agent(manifest.parent, fields=fields)
+                errors, _ = validator.validate_plugin(manifest.parent)
                 agents, warnings = PluginManager.discover(self.root).load_agents()
+                self.assertEqual(not errors, valid, errors)
                 self.assertEqual(bool(agents), valid, warnings)
 
-    def test_manifest_types_paths_and_optional_nulls(self) -> None:
+    def test_manifest_types_paths_and_optional_nulls_match(self) -> None:
         manifest = write_manifest(self.root, "test")
         for fields, valid in (
             ({}, True), ({"version": None, "description": None}, True),
@@ -79,9 +88,11 @@ class PluginContractTest(unittest.TestCase):
                     accepted = True
                 except ValueError:
                     accepted = False
+                errors, _ = validator.validate_plugin(manifest.parent)
                 self.assertEqual(accepted, valid)
+                self.assertEqual(not errors, valid, errors)
 
-    def test_mcp_configuration_contract(self) -> None:
+    def test_mcp_configuration_contract_matches(self) -> None:
         manifest = write_manifest(self.root, "test", components={"mcp": [".mcp.json"]})
         cases = (
             ({"command": "python"}, True),
@@ -116,7 +127,9 @@ class PluginContractTest(unittest.TestCase):
             for server, valid in cases:
                 with self.subTest(server=server):
                     (manifest.parent / ".mcp.json").write_text(json.dumps({"analyzer": server}), encoding="utf-8")
+                    errors, _ = validator.validate_plugin(manifest.parent)
                     servers, warnings = PluginManager.discover(self.root).load_mcp_servers()
+                    self.assertEqual(not errors, valid, errors)
                     self.assertEqual(bool(servers), valid, warnings)
 
     def test_duplicate_component_identities_are_diagnosed(self) -> None:
@@ -131,13 +144,16 @@ class PluginContractTest(unittest.TestCase):
         manager = PluginManager.discover(self.root)
         servers, warnings = manager.load_mcp_servers()
         agents, agent_warnings = manager.load_agents()
+        errors, _ = validator.validate_plugin(manifest.parent)
         self.assertEqual(len(servers), 1)
         self.assertEqual(len(agents), 1)
         self.assertIn("first.json", warnings[0])
         self.assertIn("second.json", warnings[0])
         self.assertIn("duplicate Agent", agent_warnings[0])
+        self.assertTrue(any("duplicate mcp" in error for error in errors))
+        self.assertTrue(any("duplicate agents" in error for error in errors))
 
-    def test_hidden_skills_and_agent_metadata(self) -> None:
+    def test_hidden_skills_and_null_agent_model_match(self) -> None:
         manifest = write_manifest(self.root, "test", version=None, components={
             "skills": ["skills"], "agents": ["agents/reviewer.md"],
         })
@@ -145,6 +161,23 @@ class PluginContractTest(unittest.TestCase):
         write_skill(manifest.parent)
         path = manifest.parent / "skills" / "shared" / "SKILL.md"
         path.write_text("---\nname: hidden\ndescription: Hidden.\nmetadata:\n  RADE:\n    register: false\n---\n", encoding="utf-8")
-        manager = PluginManager.discover(self.root)
-        self.assertEqual([agent.name for agent in manager.load_agents()[0]], ["test:reviewer"])
-        self.assertEqual(SkillLoader().load(manager.skill_sources()).names, ())
+        errors, entries = validator.validate_plugin(manifest.parent)
+        self.assertEqual(errors, [])
+        self.assertEqual(entries, ["test:reviewer"])
+        self.assertEqual(SkillLoader().load(PluginManager.discover(self.root).skill_sources()).names, ())
+
+    def test_scaffold_and_validator_run_without_rade_imports(self) -> None:
+        # -I ignores PYTHONUTF8, so these scripts use the OS locale for pipes.
+        output_encoding = locale.getencoding()
+        created = subprocess.run([
+            sys.executable, "-I", str(SCRIPTS / "create_basic_plugin.py"),
+            "test-kit", "--path", str(self.root), "--with-skills", "--with-agents", "--with-mcp", "--with-hooks",
+        ], capture_output=True, text=True, encoding=output_encoding, timeout=15)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        validated = subprocess.run([
+            sys.executable, "-I", str(SCRIPTS / "validate_plugin.py"), str(self.root / "test-kit"),
+        ], capture_output=True, text=True, encoding=output_encoding, timeout=15)
+        self.assertEqual(validated.returncode, 0, validated.stdout + validated.stderr)
+        self.assertIn("Static validation only", validated.stdout)
+        self.assertEqual(PluginManager.discover(self.root).load_agents()[1], ())
+        self.assertEqual(PluginManager.discover(self.root).load_hooks(), ((), ()))

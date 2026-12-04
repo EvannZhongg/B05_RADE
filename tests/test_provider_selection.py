@@ -65,13 +65,18 @@ class ProviderSelectionTest(unittest.TestCase):
         self.assertEqual(provider._wire_model, "gateway/custom")
 
     @patch.dict("os.environ", {
-        "LLM_MODEL": "qwen3.8-27b",
-        "LLM_BASE_URL": "https://relay.example/v1",
-        "LLM_API_KEY": "test-key",
+        "OPENAI_KEY": "test-key",
+        "DEEPSEEK_API_KEY": "test-key",
+        "DASHSCOPE_API_KEY": "test-key",
+        "OPENROUTER_KEY": "test-key",
     })
     def test_default_providers_use_supported_protocols_and_wire_model_ids(self):
         expected = {
-            "contest": ("chat_completions", "qwen3.8-27b"),
+            "openai": ("responses", "gpt-5"),
+            "deepseek": ("chat_completions", "deepseek-flash"),
+            "qwen": ("chat_completions", "qwen3.8-27b"),
+            "openrouter": ("chat_completions", "openai/gpt-5"),
+            "ollama": ("chat_completions", "llama3.1"),
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -82,7 +87,7 @@ class ProviderSelectionTest(unittest.TestCase):
                 with self.subTest(provider=name):
                     config = load_config(path, name)
                     provider = OpenAIProvider(
-                        config.model, base_url=config.base_url, max_context_tokens=config.max_context_tokens,
+                        config.model, base_url=config.url, max_context_tokens=config.max_context_tokens,
                         api=config.api,
                     )
                     self.assertEqual(provider._api, api)

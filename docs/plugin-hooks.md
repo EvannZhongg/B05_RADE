@@ -155,7 +155,8 @@ fixture does.
 
 ## Validation
 
-`tests/test_plugin_contract.py` covers Runtime validation of Plugin declarations.
+`plugin-creator/scripts/validate_plugin.py` validates declarations without importing
+RADE or starting commands. Contract tests compare its acceptance with Runtime.
 `tests/test_hooks.py` covers Core decisions, sequence integrity, cancellation,
 diagnostics and UTF-8 stdin. `tests/test_hook_interop.py` covers Plugin
 assembly, Skill/Agent composition, refresh and Session reuse.

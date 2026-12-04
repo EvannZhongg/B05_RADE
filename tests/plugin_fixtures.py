@@ -1,7 +1,15 @@
 """Declarative plugin inputs shared by loader and Runtime integration tests."""
 
+import importlib.util
 import json
 from pathlib import Path
+
+
+SCRIPTS = (Path(__file__).resolve().parents[1] / "agent_runtime" / "defaults"
+           / "skills" / "plugin-creator" / "scripts")
+spec = importlib.util.spec_from_file_location("plugin_validator", SCRIPTS / "validate_plugin.py")
+validator = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(validator)
 
 
 def write_manifest(root: Path, name: str, **fields: object) -> Path:

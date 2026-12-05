@@ -4,6 +4,13 @@
 由现有实验进程负责超时、结果校验、评估和保存。
 算法无需读取其他算法的历史输出，也不依赖本地目录名或结果文件。
 
+自研求解环境默认安装 NumPy 与 SciPy，可复用 `scipy.optimize.linear_sum_assignment`、
+数值优化、稀疏矩阵及图算法。受限进程的 BLAS 线程数跟随 CPU 配额，当前为 1；
+显式并行 API 使用 `workers=1`。返回值仍是 Python `list[int]`，NumPy 索引数组需调用
+`.tolist()`；不改变现有校验、评分、超时和结果交付链路。
+HiGHS 的线程池独立于 BLAS；`linprog`/`milp` 传入 `options={"threads": 1}`，
+SciPy 可能产生选项转交后端的提示。
+
 ## 模型与接口
 
 `SceneSnapshot.P` 的行对应处理单元，列对应任务，`v` 与列对齐。

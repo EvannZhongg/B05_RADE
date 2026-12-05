@@ -119,6 +119,10 @@ def _execute_process(
     if limits is not None:
         scope = ProcessScope(limits)
         try:
+            # BLAS sizes its thread pool from the host's core count, exceeding a worker's CPU quota.
+            environment = dict(os.environ if environment is None else environment)
+            for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+                environment[name] = str(limits.cpu_cores)
             return _execute_process(
                 scope.argv(argv), command=command, working_directory=working_directory,
                 timeout_seconds=timeout_seconds, cancellation=cancellation,

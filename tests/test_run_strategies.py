@@ -418,8 +418,25 @@ class TestAuthoredSolverBridge(BridgeTestCase):
             '{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8",
         )
         plane = bridge.host.planes.ensure(bridge.host.sessions)
+        code = '''import os
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+from scipy.sparse import csr_array
+
+def solve(scene, parameters, *, seed):
+    assert seed == 42
+    assert all(os.environ[name] == "1" for name in
+               ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"))
+    np.testing.assert_allclose(np.linalg.solve([[3., 1.], [1., 2.]], [9., 8.]), [2., 3.])
+    weights = np.asarray(scene.P) * np.asarray(scene.v)
+    np.testing.assert_allclose(csr_array(weights).toarray(), weights)
+    rows, tasks = linear_sum_assignment(weights, maximize=True)
+    allocation = np.full(len(scene.P), parameters["task"], dtype=np.int64)
+    allocation[rows] = tasks
+    return allocation.tolist()
+'''
         steps = [
-            ToolCall("write", "algorithm_write", {"path": "algorithms/solver.py", "content": CODE}),
+            ToolCall("write", "algorithm_write", {"path": "algorithms/solver.py", "content": code}),
             ToolCall("run", "experiment_run", {
                 "registrations": [registration(source_path="algorithms/solver.py")],
                 "experiments": [{"strategy_id": "authored", "config_id": "default", "parameters": {"task": 1}, "seed": 42}],

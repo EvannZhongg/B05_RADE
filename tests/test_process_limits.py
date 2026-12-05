@@ -77,6 +77,37 @@ def test_resource_scope_failure_does_not_fall_back_to_unlimited_execution(tmp_pa
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Object integration")
+def test_scientific_libraries_respect_worker_thread_quota(tmp_path, monkeypatch):
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        monkeypatch.setenv(name, "64")
+    program = """
+import json, os
+import numpy as np
+from scipy import linalg
+from scipy.optimize import minimize
+from scipy.sparse import csr_array
+from scipy.sparse.csgraph import shortest_path
+
+matrix = np.array([[3., 1.], [1., 2.]])
+np.testing.assert_allclose(matrix @ linalg.solve(matrix, [9., 8.]), [9., 8.])
+graph = csr_array([[0., 2., 0.], [0., 0., 3.], [0., 0., 0.]])
+assert shortest_path(graph, indices=0)[2] == 5
+optimum = minimize(lambda x: np.sum((x - 2.) ** 2), [0., 0.], method='BFGS')
+assert optimum.success
+np.testing.assert_allclose(optimum.x, [2., 2.], atol=1e-5)
+print(json.dumps({name: os.environ[name] for name in
+                 ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS')}))
+"""
+    result = HostCommandExecutor(tmp_path, limits=ProcessLimits()).execute(
+        (sys.executable, "-W", "error", "-c", program), 30,
+    )
+    assert result.exit_code == 0, result.stderr
+    assert not result.timed_out
+    assert set(json.loads(result.stdout).values()) == {"1"}
+    assert os.environ["OPENBLAS_NUM_THREADS"] == "64"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object integration")
 def test_descendant_stream_writers_stop_before_spools_are_read(tmp_path):
     marker = tmp_path / "writer-started"
     child = (f"from pathlib import Path; import sys; Path({str(marker)!r}).touch()\n"

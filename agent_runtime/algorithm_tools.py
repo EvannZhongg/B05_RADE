@@ -31,8 +31,9 @@ class AlgorithmWriteTool(Tool):
             description=(
                 "Write a standalone Python allocation algorithm under algorithms/ in this run's files directory. "
                 "Define solve(scene, parameters, *, seed), returning one zero-based task index per "
-                "original row of scene.P; scene.v holds task values. Writes atomically and creates missing "
-                "directories; replacing a source requires overwrite=true. Use algorithm_edit for targeted changes. "
+                "original row of scene.P; scene.v holds task values. NumPy and SciPy are available. "
+                "Writes atomically and creates missing directories; replacing a source requires "
+                "overwrite=true. Use algorithm_edit for targeted changes. "
                 "Submit source_path with experiment_run to snapshot, register and evaluate this code."
             ),
             parameters={

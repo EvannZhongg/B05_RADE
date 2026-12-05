@@ -96,9 +96,7 @@ docker run --rm --init \
 
 镜像使用 `uv 0.10.0` 和 `uv sync --frozen --no-dev --no-editable` 安装项目。NumPy 与 SciPy 是默认运行依赖，本地与镜像中的自研算法均可直接导入，用于数组运算、匹配、数值优化、稀疏矩阵和图算法；内置算法仍使用现有标准库实现。兼容版本和平台 wheel 由 `uv.lock` 固定，完整依赖清单见该文件。镜像构建会以 warnings-as-errors 检查两库导入及 SciPy 匹配内核。
 
-受限求解进程启动前，将 `OPENBLAS_NUM_THREADS`、`OMP_NUM_THREADS` 和 `MKL_NUM_THREADS` 设置为该进程的 CPU 核配额，覆盖宿主同名环境变量；当前实验配额为 1。这控制常用 BLAS 后端，不能替代内核 CPU、内存和进程限制，也不能替代各算法显式的 `workers` 等并行选项。自研算法默认使用 `workers=1`，并把 NumPy 索引数组通过 `.tolist()` 转成 Python 整数列表后返回，继续遵循原有分配输出契约。
-
-SciPy 的 HiGHS LP/MILP 后端有独立线程池，使用 `linprog`、`milp` 时显式传入 `options={"threads": 1}`；SciPy 可能提示该选项将转交 HiGHS，这是后端选项传递提示。BLAS 环境变量不会控制该线程池。数值库的线程控制参考 [NumPy 全局配置](https://numpy.org/doc/stable/reference/global_state.html) 与 [SciPy 并行执行说明](https://docs.scipy.org/doc/scipy/tutorial/parallel_execution.html)。
+受限求解进程的 BLAS 线程数跟随该进程的 CPU 配额（当前为 1），只是线程提示，不替代内核 CPU、内存和进程限制。线程变量、`workers` 与 HiGHS 的并行约束见[算法说明](../rade_tasks/algorithms/README.md)。
 
 构建需要访问镜像仓库、Python 包源和 tiktoken 的公开词表下载地址。镜像在构建时缓存 `cl100k_base`、`o200k_base`，供 LiteLLM 的 Qwen 等模型 token 估算使用，运行时不必再次下载这两个词表。
 

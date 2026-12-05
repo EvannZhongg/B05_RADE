@@ -5,11 +5,15 @@
 算法无需读取其他算法的历史输出，也不依赖本地目录名或结果文件。
 
 自研求解环境默认安装 NumPy 与 SciPy，可复用 `scipy.optimize.linear_sum_assignment`、
-数值优化、稀疏矩阵及图算法。受限进程的 BLAS 线程数跟随 CPU 配额，当前为 1；
-显式并行 API 使用 `workers=1`。返回值仍是 Python `list[int]`，NumPy 索引数组需调用
-`.tolist()`；不改变现有校验、评分、超时和结果交付链路。
-HiGHS 的线程池独立于 BLAS；`linprog`/`milp` 传入 `options={"threads": 1}`，
-SciPy 可能产生选项转交后端的提示。
+数值优化、稀疏矩阵及图算法。受限进程启动前，运行时会将该进程的
+`OPENBLAS_NUM_THREADS`、`OMP_NUM_THREADS` 和 `MKL_NUM_THREADS` 设为其 CPU 核配额，
+覆盖宿主同名变量；当前配额为 1，算法显式并行 API 使用 `workers=1`。返回值仍是
+Python `list[int]`，NumPy 索引数组需调用 `.tolist()`；不改变现有校验、评分、超时
+和结果交付链路。
+HiGHS 的 LP/MILP 线程池独立于 BLAS：`linprog`/`milp` 传入 `options={"threads": 1}`，
+SciPy 可能提示该选项将转交后端。线程控制参考
+[NumPy 全局配置](https://numpy.org/doc/stable/reference/global_state.html) 与
+[SciPy 并行执行说明](https://docs.scipy.org/doc/scipy/tutorial/parallel_execution.html)。
 
 ## 模型与接口
 

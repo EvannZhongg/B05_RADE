@@ -32,6 +32,8 @@ solve(scene, parameters, *, seed) -> list[int]
 ```
 
 返回列表与原始矩阵行顺序一致，内部任务索引从 **0** 开始，不接受 `None`、缺项或越界索引。最终提交由 `rade_tasks.results` 转换为官方一基任务编号，输出 `{"results": [...]}`。
+所有求解入口均不修改 `scene` 或 `parameters`，每次调用返回独立的新列表；
+调用方必须接收返回值。求解器只返回分配，统一由执行链路校验并复算指标。
 输入解析和校验复用 `rade_tasks.scene.SceneState`，价值复算复用
 `rade_tasks.evaluation.evaluate`。零成功率或非正收益的单元也必须分配任务。
 贪心与多轮匹配为确定性算法；局部搜索的 `seed` 用于随机扰动重启。
@@ -98,6 +100,21 @@ print(evaluate(scene, allocation))
 ```
 
 ## 匹配种子的局部搜索
+
+复用已有分配的局部改进入口为：
+
+```python
+from time import monotonic
+from rade_tasks.algorithms.implementations.hungarian_local_search import improve_allocation
+
+improved = improve_allocation(scene, allocation, deadline=monotonic() + 2)
+```
+
+`improve_allocation` 校验完整输入分配，复制后再搜索，不修改传入列表或场景。
+必须使用返回列表；返回值相对输入只会保持或提高期望价值。
+`deadline` 是 `time.monotonic()` 的绝对截止时间，已过期时仍返回独立副本。
+完整复算后才采纳是局部改进的保证；构造分配的贪心和多轮匹配保留各自算法语义，
+不会自动追加局部搜索，也不保证相对其他算法的结果单调改善。
 
 `hungarian_local_search` 包含两种明确的邻域：单个处理单元改派到任意任务，
 以及两个处理单元交换当前任务。两点邻域仅指交换，

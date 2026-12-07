@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from unittest.mock import patch
 from pathlib import Path
 from threading import Event
@@ -12,8 +13,7 @@ from threading import Event
 from agent_core import (
     JsonlSessionStore,
     HostCommandExecutor,
-    PlanSnapshot,
-    PlanStep,
+    Message,
     Session,
     SessionInUseError,
     ToolCall,
@@ -330,7 +330,8 @@ class JsonlSessionStoreTest(unittest.TestCase):
             store = JsonlSessionStore(workspace / "runs")
             session = Session("session-1")
             session.begin_turn("turn-1")
-            session.add_item("user", "你好")
+            timestamp = datetime(2026, 9, 9, 8, 0, tzinfo=timezone.utc)
+            session.add_item("user", "你好", timestamp)
             session.add_item("assistant", "你好！")
             session.finish_turn("completed")
             persist(store, session)
@@ -342,10 +343,11 @@ class JsonlSessionStoreTest(unittest.TestCase):
             ]
             self.assertEqual([record["seq"] for record in records], [1, 2, 3, 4])
             self.assertTrue(all(record["event_id"] for record in records))
-            self.assertEqual(
-                [item.content for item in store.load("session-1").items],
-                ["你好", "你好！"],
-            )
+            self.assertEqual(session.items, [
+                Message(role="user", content="你好", timestamp_utc=timestamp),
+                Message(role="assistant", content="你好！"),
+            ])
+            self.assertEqual(store.load("session-1").items, session.items)
 
     def test_lists_runs_by_first_user_message(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

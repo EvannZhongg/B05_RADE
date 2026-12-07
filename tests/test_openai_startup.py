@@ -29,6 +29,7 @@ class OpenAIStartupTest(unittest.TestCase):
             os.environ.pop("SSL_CERT_FILE", None)
             os.environ.pop("SSL_CERT_DIR", None)
             _context.cache_clear()
+            self.addCleanup(_context.cache_clear)
             with ThreadPoolExecutor(max_workers=8) as workers:
                 contexts = list(workers.map(lambda _: shared_ssl_context(), range(16)))
             self.assertEqual(len({id(context) for context in contexts}), 1)
@@ -46,7 +47,6 @@ class OpenAIStartupTest(unittest.TestCase):
                 path.write_text("invalid trust certificate", encoding="utf-8")
                 with self.assertRaises(ssl.SSLError):
                     shared_ssl_context()
-        _context.cache_clear()
 
     def test_native_runtime_reaches_first_request_with_litellm_import_forbidden(self):
         result = subprocess.run(

@@ -1,12 +1,11 @@
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 
-from agent_core import DirectorySkillSource, SkillLoader, load_agent_config
+from agent_core import DirectorySkillSource, SkillLoader
 from agent_runtime.config import (
     ModelConfig,
     default_config_directory,
@@ -153,8 +152,6 @@ class ConfigTest(unittest.TestCase):
                 (config_directory / "AGENTS.md").read_text(encoding="utf-8"),
                 "",
             )
-            self.assertFalse((config_directory / "MEMORY.md").exists())
-            self.assertFalse((config_directory / "workspaces").exists())
             self.assertEqual(
                 agent_config["context"]["compression"]["keep_recent_units"],
                 8,

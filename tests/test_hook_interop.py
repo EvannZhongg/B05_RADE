@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 from agent_core import LLMResponse, ToolCall
 from agent_runtime.plane_manager import ExecutionPlaneManager
-from agent_runtime.plugins import PluginManager
 from tests.agent_fixtures import MockProvider
 from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
 
@@ -50,12 +49,6 @@ class HookInteropTest(BridgeTestCase):
         destination.parent.mkdir(exist_ok=True)
         shutil.copyfile(self.plugin / "examples" / filename, destination)
 
-    def test_native_fixture_routes_four_hooks(self):
-        manager = PluginManager.discover(self.root / "plugins")
-        self.assertEqual(len(manager.load_hooks()[0]), 4)
-        bridge, _ = self.open()
-        self.assertIn("hooks", bridge.host.settings.snapshot()["plugins"][0]["components"])
-
     def test_bridge_skill_child_and_hooks_share_execution_semantics(self):
         self.main = MockProvider([
             calls(ToolCall("skill", "read_skill", {"name": "repo-review-kit:writing-rules"})),
@@ -69,6 +62,8 @@ class HookInteropTest(BridgeTestCase):
         bridge.run_scene_task({"turn_id": "review", "scene_input": "scene1_0_2_2.json"})
         messages = emitted(stdout)
         self.assertTrue(any(message["type"] == "scene_task_completed" for message in messages), messages)
+        self.assertEqual(len(bridge.host.planes.current.hooks.definitions), 4)
+        self.assertIn("hooks", bridge.host.settings.snapshot()["plugins"][0]["components"])
         hook_events = [message for message in messages if message["type"] == "hook_completed"]
         parent_id = bridge.host.sessions.session.session_id
         child_ids = {message["session_id"] for message in hook_events} - {parent_id}

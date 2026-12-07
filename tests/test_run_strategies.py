@@ -352,6 +352,7 @@ def test_invalid_submission_profile_does_not_publish_registration(run, existing,
 
 @pytest.mark.parametrize("arguments", [
     {}, {"experiments": []},
+    {"strategy_id": "authored", "config_id": "default"},
     {"experiments": [{"config_id": "default"}]},
     {"experiments": [{"strategy_id": "authored", "config_id": "default", "seed": True}]},
     {"experiments": [{"strategy_id": "authored", "config_id": "default", "unexpected": True}]},
@@ -373,6 +374,7 @@ def test_submission_schema_errors_are_concise_value_errors(run, arguments):
     assert result.error.message == str(caught.value)
     assert not session.jobs
     assert not (files.path.parent / "strategies.json").exists()
+    assert not runner._audit_root.exists()
 
 
 def test_registration_schema_errors_are_value_errors_for_direct_callers(run):

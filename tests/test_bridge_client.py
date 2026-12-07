@@ -263,10 +263,11 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
                 self.wfile.flush()
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), ProviderFixture)
+        self.addCleanup(server.server_close)
         server.daemon_threads = True
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
-        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
         self.addCleanup(server.shutdown)
         config = self.config
         provider_path = config / "provider_config.json"
@@ -342,8 +343,13 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
                     pass
 
         http = ThreadingHTTPServer(("127.0.0.1", 0), ProviderFixture)
+        self.addCleanup(http.server_close)
         http.daemon_threads = True
-        Thread(target=http.serve_forever, daemon=True).start()
+        worker = Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(http.shutdown)
+        self.addCleanup(released.set)
         for name in ("one", "two"):
             (self.external / name).mkdir(exist_ok=True)
         config = self.config
@@ -361,18 +367,13 @@ print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': 
         agent["provider"]["max_retries"] = 0
         agent["main_agent"]["tools"] = {name: False for name in agent["main_agent"]["tools"]}
         path.write_text(json.dumps(agent), encoding="utf-8")
-        try:
-            result = subprocess.run(
-                [shutil.which("node"), "multiplex.mjs"], cwd=self.external, env=self.env,
-                capture_output=True, text=True, encoding="utf-8", timeout=60,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertTrue(json.loads(result.stdout)["reused_process"])
-            self.assertEqual(requests, ["scene1_0_2_2.json", "scene1_1_2_2.json", "scene1_2_2_2.json"])
-        finally:
-            released.set()
-            http.shutdown()
-            http.server_close()
+        result = subprocess.run(
+            [shutil.which("node"), "multiplex.mjs"], cwd=self.external, env=self.env,
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(json.loads(result.stdout)["reused_process"])
+        self.assertEqual(requests, ["scene1_0_2_2.json", "scene1_1_2_2.json", "scene1_2_2_2.json"])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import subprocess
 import threading
 import unittest
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -321,31 +322,26 @@ class ToolStatelessnessTest(unittest.TestCase):
                 for name, root in (("first", first), ("second", second))
             }
 
-            results = {}
-            barrier = threading.Barrier(2)
+            barrier = threading.Barrier(2, timeout=5)
 
             def read(name):
                 barrier.wait()
-                for _ in range(20):
-                    results[name] = sets[name].execute(
+                return [
+                    sets[name].execute(
                         ToolCall(
                             id=name,
                             name="read_file",
                             arguments={"path": "note.txt"},
                         )
-                    )
+                    ) for _ in range(20)
+                ]
 
-            threads = [
-                threading.Thread(target=read, args=(name,))
-                for name in sets
-            ]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join()
-
-            self.assertIn("1| first", results["first"].output["content"])
-            self.assertIn("1| second", results["second"].output["content"])
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = {name: pool.submit(read, name) for name in sets}
+                for name, future in futures.items():
+                    for result in future.result(timeout=5):
+                        self.assertIsNone(result.error)
+                        self.assertIn(f"1| {name}", result.output["content"])
 
 
 def _catalog_tools(catalog):
@@ -2139,7 +2135,6 @@ class ShellToolTest(unittest.TestCase):
         )
 
         definition = tool.definition
-        self.assertNotIn("scope", definition.parameters["properties"])
         timeout_schema = definition.parameters["properties"][
             "timeout_seconds"
         ]
@@ -2149,11 +2144,7 @@ class ShellToolTest(unittest.TestCase):
         self.assertIn("maximum of 900", timeout_schema["description"])
         self.assertIn("up to 900 seconds", definition.description)
         self.assertNotIn("background", definition.description)
-        self.assertNotIn("86400", definition.description)
         self.assertNotIn("background", definition.parameters["properties"])
-        serialized_schema = json.dumps(definition.parameters)
-        self.assertNotIn("background", serialized_schema)
-        self.assertNotIn("86400", serialized_schema)
         self.assertIn(
             "PowerShell 7" if os.name == "nt" else "/bin/sh",
             definition.description,

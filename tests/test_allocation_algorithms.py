@@ -4,6 +4,7 @@ import itertools
 import math
 import random
 import subprocess
+from copy import deepcopy
 from importlib import import_module
 
 import pytest
@@ -31,7 +32,9 @@ def test_matching_agrees_with_exhaustive_search(matcher, rows, columns):
     rng = random.Random(42)
     for _ in range(12):
         weights = [[rng.randrange(-10, 21) / 7 for _ in range(columns)] for _ in range(rows)]
+        original = deepcopy(weights)
         pairs = matcher(weights)
+        assert weights == original
         assert len(pairs) == min(rows, columns)
         assert len({row for row, _ in pairs}) == len(pairs)
         assert len({column for _, column in pairs}) == len(pairs)
@@ -98,6 +101,27 @@ def test_solvers_leave_snapshot_intact_and_match_product_objective(solver):
         assert evaluate(scene, allocation)["expected_value"] == pytest.approx(expected)
         assert solver(scene, {}, seed=999) == allocation
         assert scene.P == matrix and scene.v == values
+
+
+@pytest.mark.parametrize("strategy,profile", [
+    pytest.param(strategy, profile, id=f"{strategy.strategy_id}/{config_id}")
+    for strategy in BUILTIN_STRATEGIES
+    for config_id, profile in strategy.profiles.items()
+])
+def test_all_builtin_profiles_preserve_inputs_and_return_independent_allocations(strategy, profile):
+    scene = SceneSnapshot(((.2, .8, .5), (.5, .2, .8), (1, .5, .2), (.8, 1, .5)), (10, 20, 30))
+    original_scene = deepcopy(scene)
+    parameters = deepcopy(profile.parameters)
+    module, function = strategy.entrypoint.split(":")
+    solver = getattr(import_module(module), function)
+    first = solver(scene, parameters, seed=profile.seed)
+    expected = first.copy()
+    assert evaluate(scene, first)["assigned_workers"] == len(scene.P)
+    first[0] = -1
+    second = solver(scene, parameters, seed=profile.seed)
+    assert second == expected and second is not first
+    assert scene == original_scene
+    assert parameters == profile.parameters
 
 
 @pytest.mark.parametrize("strategy_id,config_id", [

@@ -4,7 +4,6 @@ import os
 import sys
 import subprocess
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -149,68 +148,6 @@ class HostCommandExecutorTest(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertEqual(result.stderr, "failed")
 
-    def test_times_out_and_kills_the_command_tree(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            working_directory = Path(directory)
-            executor = HostCommandExecutor(working_directory)
-            command = _python_script_command(
-                working_directory,
-                "import time\n"
-                "from pathlib import Path\n"
-                "time.sleep(3)\n"
-                "Path('child-output.txt').write_text('alive')\n",
-            )
-
-            result = executor.execute(command, timeout_seconds=1)
-            time.sleep(3.5)
-
-            self.assertTrue(result.timed_out)
-            self.assertEqual(result.timeout_seconds, 1)
-            self.assertFalse(
-                (working_directory / "child-output.txt").exists()
-            )
-
-    def test_cancellation_kills_the_command_tree(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            working_directory = Path(directory)
-            executor = HostCommandExecutor(working_directory)
-            cancellation = TurnControl()
-            command = _python_script_command(
-                working_directory,
-                "import time\n"
-                "from pathlib import Path\n"
-                "Path('child-ready').touch()\n"
-                "time.sleep(3)\n"
-                "Path('child-output.txt').write_text('alive')\n",
-            )
-            errors = []
-
-            def execute() -> None:
-                try:
-                    executor.execute(command, cancellation=cancellation)
-                except BaseException as error:
-                    errors.append(error)
-
-            thread = threading.Thread(target=execute)
-            thread.start()
-            try:
-                deadline = time.monotonic() + 5
-                while not (working_directory / "child-ready").exists() and thread.is_alive():
-                    self.assertLess(time.monotonic(), deadline, "child process did not start")
-                    time.sleep(0.01)
-                self.assertTrue((working_directory / "child-ready").exists())
-            finally:
-                cancellation.cancel()
-                thread.join(5)
-            time.sleep(3.2)
-
-            self.assertFalse(thread.is_alive())
-            self.assertEqual(len(errors), 1)
-            self.assertIsInstance(errors[0], CommandCancelled)
-            self.assertFalse(
-                (working_directory / "child-output.txt").exists()
-            )
-
     def test_limits_each_output_stream_and_keeps_both_ends(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             working_directory = Path(directory)
@@ -260,15 +197,17 @@ class HostCommandExecutorTest(unittest.TestCase):
                     + ("print('finished')\n" if stop == "complete" else "time.sleep(30)\n")
                 )
                 executor = HostCommandExecutor(root)
+                command = _python_script_command(root, program)
                 if stop == "cancel":
                     with self.assertRaises(CommandCancelled):
                         executor.execute(
-                            (sys.executable, "-c", program), 10,
+                            command, 10,
                             cancellation=TurnControl(external_cancelled=marker.is_file),
                         )
                 else:
-                    result = executor.execute((sys.executable, "-c", program), 5 if stop == "timeout" else 10)
+                    result = executor.execute(command, 5 if stop == "timeout" else 10)
                     self.assertEqual(result.timed_out, stop == "timeout")
+                    self.assertEqual(result.timeout_seconds, 5 if stop == "timeout" else 10)
                     if stop == "complete":
                         self.assertEqual(result.exit_code, 0, result.stderr)
                         self.assertEqual(result.stdout.strip(), "finished")

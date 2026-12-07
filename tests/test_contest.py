@@ -13,7 +13,7 @@ from agent_runtime.config import initialize_config_directory
 
 
 @pytest.fixture
-def contest(tmp_path):
+def contest(tmp_path, request):
     requests = []
 
     class ModelPeer(BaseHTTPRequestHandler):
@@ -45,8 +45,11 @@ def contest(tmp_path):
             self.wfile.write(payload)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), ModelPeer)
+    request.addfinalizer(server.server_close)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    request.addfinalizer(lambda: thread.join(timeout=2))
+    request.addfinalizer(server.shutdown)
     config_directory = tmp_path / ".RADE"
     initialize_config_directory(config_directory)
     (config_directory / "provider_config.json").write_text(json.dumps({
@@ -72,12 +75,7 @@ def contest(tmp_path):
             capture_output=True, text=True, encoding="utf-8", timeout=90,
         )
 
-    try:
-        yield tmp_path, inputs, requests, run
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
+    return tmp_path, inputs, requests, run
 
 
 def test_default_batch_exports_both_modes_and_preserves_names(contest):

@@ -6,6 +6,7 @@ from ...scene import SceneSnapshot
 def solve(
     scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
 ) -> list[int]:
+    """Return a new complete allocation without modifying scene or parameters."""
     allocation = [0] * len(scene.P)
     # Each task's remaining value is its value weighted by joint failure probability.
     remaining_values = list(scene.v)

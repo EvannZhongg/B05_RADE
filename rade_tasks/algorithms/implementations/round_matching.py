@@ -10,6 +10,7 @@ def allocate_rounds(
     scene: SceneSnapshot,
     matcher: Callable[[list[list[float]]], list[tuple[int, int]]],
 ) -> list[int]:
+    """Return a new complete allocation without modifying the scene."""
     allocation = [0] * len(scene.P)
     available = list(range(len(scene.P)))
     failure = [1.0] * len(scene.v)

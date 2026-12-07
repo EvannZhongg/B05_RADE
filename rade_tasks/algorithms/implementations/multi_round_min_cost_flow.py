@@ -17,7 +17,7 @@ class _Edge:
 
 
 def maximum_weight_matching(weights: list[list[float]]) -> list[tuple[int, int]]:
-    """Find fixed flow min(rows, columns) with potentials and Dijkstra."""
+    """Return min(rows, columns) pairs via flow without modifying the weight matrix."""
     if not weights or not weights[0]:
         return []
     transposed = len(weights) > len(weights[0])
@@ -87,4 +87,5 @@ def maximum_weight_matching(weights: list[list[float]]) -> list[tuple[int, int]]
 def solve(
     scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
 ) -> list[int]:
+    """Return a new complete allocation without modifying scene or parameters."""
     return allocate_rounds(scene, maximum_weight_matching)

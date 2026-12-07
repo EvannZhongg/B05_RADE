@@ -279,19 +279,21 @@ class BackgroundJobTest(unittest.TestCase):
 
         thread = threading.Thread(target=run)
         thread.start()
-        self.assertTrue(executor.entered.wait(2))
-        self.assertTrue(provider.second_request.wait(2))
-        self.assertTrue(thread.is_alive())
+        try:
+            self.assertTrue(executor.entered.wait(2))
+            self.assertTrue(provider.second_request.wait(2))
+            self.assertTrue(thread.is_alive())
 
-        handle = next(
-            item for item in session.items
-            if item.role == "tool" and item.tool_call_id == "call-1"
-        )
-        self.assertIn('"status": "submitted"', str(handle.content))
+            handle = next(
+                item for item in session.items
+                if item.role == "tool" and item.tool_call_id == "call-1"
+            )
+            self.assertIn('"status": "submitted"', str(handle.content))
 
-        executor.release.set()
-        thread.join(5)
-        jobs.close()
+        finally:
+            executor.release.set()
+            thread.join(5)
+            jobs.close()
         self.assertFalse(thread.is_alive())
         if errors:
             raise errors[0]
@@ -313,17 +315,6 @@ class BackgroundJobTest(unittest.TestCase):
         self.assertEqual(
             [job.status for job in session.jobs.values()], ["completed"]
         )
-
-    def test_recovery_marks_unfinished_jobs_interrupted(self) -> None:
-        session = Session("session-1")
-        session.begin_turn("turn-1")
-        session.job_submitted("job-1", "shell", "turn-1", details={"command": "slow"})
-        session.job_started("job-1", "shell", "turn-1")
-
-        session.recover()
-
-        self.assertEqual(session.jobs["job-1"].status, "interrupted")
-        self.assertEqual(session.journal[-1].event_type, "job_interrupted")
 
     def test_background_shell_schema_and_handle(self) -> None:
         session = Session("session-1")
@@ -451,16 +442,20 @@ class BackgroundJobTest(unittest.TestCase):
 
         thread = threading.Thread(target=run)
         thread.start()
-        self.assertTrue(provider.second_request.wait(2))
-        control.cancel()
-        thread.join(5)
-        jobs.close()
-
-        self.assertFalse(thread.is_alive())
-        self.assertEqual(type(errors[0]).__name__, "AgentCancelled")
-        self.assertEqual(
-            [job.status for job in session.jobs.values()], ["cancelled"]
-        )
+        try:
+            self.assertTrue(provider.second_request.wait(2))
+            control.cancel()
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(type(errors[0]).__name__, "AgentCancelled")
+            self.assertEqual(
+                [job.status for job in session.jobs.values()], ["cancelled"]
+            )
+        finally:
+            control.cancel()
+            executor.release.set()
+            thread.join(5)
+            jobs.close()
 
 
 if __name__ == "__main__":

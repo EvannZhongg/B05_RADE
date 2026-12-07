@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_core import AgentCancelled, Session, ToolCall, ToolExecutionContext, TurnControl, Workspace
+from agent_core import AgentCancelled, Session, ToolExecutionContext, TurnControl, Workspace
 from agent_core.mcp.config import (
     load_mcp_config,
     load_mcp_server_map,
@@ -82,8 +82,8 @@ class McpConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already registered"):
             merge_mcp_servers((config.servers, config.servers))
 
+    @patch.dict(os.environ, {"MCP_TOKEN_TEST": "secret"})
     def test_loads_stdio_and_expands_environment(self) -> None:
-        os.environ["MCP_TOKEN_TEST"] = "secret"
         config = load_mcp_config(
             {
                 "enabled": True,
@@ -110,18 +110,12 @@ class McpConfigTest(unittest.TestCase):
                 "servers": {
                     "demo": {
                         "command": "python",
-                        "tools": {
-                            "enabled": ["read"],
-                        },
                     }
                 }
             }
         )
 
-        self.assertEqual(
-            config.servers[0].tools.enabled,
-            frozenset({"read"}),
-        )
+        self.assertIsNone(config.servers[0].tools.enabled)
 
     def test_infers_stdio_from_command(self) -> None:
         config = load_mcp_config(

@@ -41,25 +41,6 @@ class ToolResultNormalizerTest(unittest.TestCase):
         self.assertIn('"a.txt"', body)
         self.assertIn('"b.txt"', body)
 
-    def test_returns_small_result_unchanged(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Workspace(Path(directory))
-            result = ToolResult(
-                tool_call_id="call-1",
-                name="echo",
-                output={"text": "hello"},
-            )
-            normalizer = ToolResultNormalizer(
-                workspace,
-                max_chars=1000,
-                preview_chars=20,
-            )
-
-            normalized = normalizer.normalize(result)
-
-            self.assertEqual(normalized, result.to_content())
-            self.assertFalse((workspace.path / ".RADE" / "sessions").exists())
-
     def test_does_not_render_the_payload_for_an_inline_result(self) -> None:
         """An inline result must not pay to render a body nobody reads.
 
@@ -87,6 +68,7 @@ class ToolResultNormalizerTest(unittest.TestCase):
 
             render_body.assert_not_called()
             self.assertEqual(normalized, result.to_content())
+            self.assertEqual(list(workspace.path.iterdir()), [])
 
     def test_writes_large_result_and_returns_artifact_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -264,7 +246,6 @@ class ToolResultNormalizerTest(unittest.TestCase):
     def test_failed_spool_writer_removes_source_and_cleans_spool(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory))
-            sessions = workspace.path / "sessions"
             cleanup = Mock()
 
             def write(path):
@@ -279,7 +260,7 @@ class ToolResultNormalizerTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(OSError, "spool failed"):
                 normalizer.normalize(result)
-            self.assertFalse(list(sessions.rglob("*.source")))
+            self.assertFalse(list(workspace.path.rglob("*.source")))
             cleanup.assert_called_once()
 
 
@@ -460,21 +441,6 @@ class ArtifactRoundTripTest(unittest.TestCase):
     back with the same read_file the read_instruction points at.
     """
 
-    def _normalizer(self, workspace: Workspace, sessions: Path):
-        return ToolResultNormalizer(
-            workspace
-        )
-
-    def _context(self, workspace: Workspace, sessions: Path):
-        from agent_core.session import Session
-        from agent_core.tools.context import ToolExecutionContext
-
-        return ToolExecutionContext(
-            workspace=workspace,
-            session=Session(),
-
-        )
-
     def _read_all(self, normalizer, artifact_path, context):
         from agent_core.tools.builtin.read_file import ReadFileTool
 
@@ -505,8 +471,7 @@ class ArtifactRoundTripTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory))
-            sessions = workspace.path / "sessions"
-            context = self._context(workspace, sessions)
+            context = ToolExecutionContext(workspace=workspace, session=Session())
             report = "\n".join(
                 f'段落 {index}: "quoted", literal \\n, 中文。'
                 for index in range(3000)
@@ -531,7 +496,7 @@ class ArtifactRoundTripTest(unittest.TestCase):
             )
             result = tools.execute(ToolCall("report", tool.name, {}))
             self.assertIsNone(result.error)
-            normalizer = self._normalizer(workspace, sessions)
+            normalizer = ToolResultNormalizer(workspace)
             summary = json.loads(normalizer.normalize(result))
             recovered = "\n".join(self._read_all(
                 normalizer, summary["artifact_path"], context
@@ -552,11 +517,10 @@ class ArtifactRoundTripTest(unittest.TestCase):
     def test_single_line_results_page_without_losing_characters(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory))
-            sessions = workspace.path / "sessions"
-            context = self._context(workspace, sessions)
+            context = ToolExecutionContext(workspace=workspace, session=Session())
             # Control characters cost up to six characters in the JSON envelope.
             report = "HEAD" + ('中文"\\\t\x00' * 12000) + "TAIL"
-            normalizer = self._normalizer(workspace, sessions)
+            normalizer = ToolResultNormalizer(workspace)
             for name, result in (
                 ("text", ToolResult("text", "subagent", report)),
                 ("nested", ToolResult("nested", "mcp", {"body": report})),
@@ -582,12 +546,11 @@ class ArtifactRoundTripTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory))
-            sessions = workspace.path / ".RADE" / "sessions"
             report = "\n".join(
                 f'段落 {index}：报告说 "重要" 的结论。'
                 for index in range(2000)
             )
-            normalizer = self._normalizer(workspace, sessions)
+            normalizer = ToolResultNormalizer(workspace)
             spilled = normalizer.normalize(
                 ToolResult(
                     tool_call_id="call-1", name="subagent", output=report
@@ -597,7 +560,7 @@ class ArtifactRoundTripTest(unittest.TestCase):
 
             read = ReadFileTool().execute(
                 {"path": artifact_path},
-                self._context(workspace, sessions),
+                ToolExecutionContext(workspace=workspace, session=Session()),
             )
             normalized = normalizer.normalize(
                 ToolResult(
@@ -616,17 +579,16 @@ class ArtifactRoundTripTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory))
-            sessions = workspace.path / ".RADE" / "sessions"
             lines = [f"结论 {index}: finding" for index in range(2000)]
             report = "\n".join(lines)
-            spilled = self._normalizer(workspace, sessions).normalize(
+            spilled = ToolResultNormalizer(workspace).normalize(
                 ToolResult(
                     tool_call_id="call-1", name="subagent", output=report
                 )
             )
             artifact_path = json.loads(spilled)["artifact_path"]
             tool = ReadFileTool()
-            context = self._context(workspace, sessions)
+            context = ToolExecutionContext(workspace=workspace, session=Session())
 
             recovered: list[str] = []
             offset = 1

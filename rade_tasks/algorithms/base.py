@@ -12,7 +12,11 @@ class Solver(Protocol):
     def __call__(
         self, scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
     ) -> list[int]:
-        """Return one zero-based task index for each original row of P."""
+        """Return a new list with one zero-based task index per original row of P.
+
+        Do not modify scene or parameters. Return the allocation itself, not
+        metrics; execution independently validates and evaluates the result.
+        """
         ...
 
 

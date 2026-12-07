@@ -175,6 +175,11 @@ class JobControlTest(unittest.TestCase):
             self.assertEqual(self.call("cancel", job_id), {"job": snapshot})
         self.assertIsNone(self.jobs.get("running").progress)
         self.assertEqual(self.jobs.list(), ())
+        self.assertEqual(
+            [event.payload["job_id"] for event in self.session.journal
+             if event.event_type == "job_interrupted"],
+            ["running", "queued"],
+        )
 
     def test_normalization_failure_keeps_execution_summary(self):
         with patch.object(self.jobs, "_normalize_output", side_effect=OSError("artifact failed")):

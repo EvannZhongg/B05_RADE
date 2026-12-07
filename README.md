@@ -150,6 +150,10 @@ The Linux suite runs with ordinary user permissions and Docker's default cgroup 
 
 Pytest distributes test classes across four isolated worker processes. Use `-n 0` for a serial run or `-n 2` on smaller machines. The full suite includes package installation and real local MCP and shell processes; `--ignore=tests/test_bridge_client.py` omits the package installation check during iteration. The standalone plugin testkit has its own command in [docs/plugin-interop.md](docs/plugin-interop.md).
 
+Before workers start, `conftest.py` puts pytest, `tempfile`, and child-process temporary files under the ignored `tmp/` directory and sets Python child-process standard I/O to UTF-8. Keep pytest's automatic numbering and locking; concurrent runs must not share a fixed `--basetemp`. Each test restores environment variables. Local HTTP fixtures bypass proxies while other proxy settings remain intact. Specify UTF-8 when generating Python sources or reading and writing JSON.
+
+Prefer persistence round trips and Runtime/Bridge integration tests for normal paths. Keep focused tests for validation, cancellation, lock contention, partial writes, and export failures. `test_session_migration.py` exercises the maintained migration script; its old Journal samples are intentional.
+
 The server extra includes FastAPI, Uvicorn, and the WebSocket backend; Windows, macOS, and Linux use the same installation. The TUI runs with the base installation.
 
 Frontend build, type checking, and tests:

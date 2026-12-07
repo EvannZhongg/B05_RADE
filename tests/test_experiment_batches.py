@@ -298,10 +298,13 @@ def test_strategy_without_named_default_requires_configuration_and_other_items_c
 def test_process_start_failure_never_runs_solver(run):
     runner, _, _, turn_id, jobs, files = run
     marker = files.path / "executed"
-    files.resolve_path("solver.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n" + CODE)
+    files.resolve_path("solver.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n" + CODE, encoding="utf-8",
+    )
     with patch("agent_core.execution.process.subprocess.Popen", side_effect=OSError("process unavailable")):
         batch = submit(run, [trial()], registrations=[registration()])
         jobs.wait_for_turn(turn_id)
+    assert "experiment_id" in batch["experiments"][0], batch
     result = runner.get(batch["experiments"][0]["experiment_id"])
     assert result["status"] == "failed" and "process unavailable" in result["diagnostic"]["message"]
     assert not marker.exists()
@@ -315,14 +318,6 @@ def test_oversized_solver_output_is_rejected_before_loading_spool(run):
     result = runner.get(batch["experiments"][0]["experiment_id"])
     assert result["status"] == "failed"
     assert "output exceeded" in result["diagnostic"]["message"]
-
-
-def test_old_single_experiment_tool_shape_is_not_accepted(run):
-    runner, scene, session, _, _, files = run
-    context = SceneToolContext(workspace=files, session=session, experiments=runner, scene=scene, deadline=monotonic() + 30)
-    with pytest.raises(ValueError):
-        ExperimentRunTool().execute({"strategy_id": "marginal_greedy", "config_id": "default"}, context)
-    assert not session.jobs
 
 
 def test_resource_admission_is_shared_across_batches_and_independent_of_job_threads(run):

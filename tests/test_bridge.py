@@ -1190,7 +1190,9 @@ class InterruptedTurnTest(BridgeTestCase):
             ):
                 started = time.monotonic()
                 self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
-                self.assertLess(time.monotonic() - started, 5)
+                # The mock call blocks for 5 s and the baseline solver is a separate process,
+                # so this guard only rejects waiting for the provider timeout.
+                self.assertLess(time.monotonic() - started, 15)
         finally:
             release.set()
 

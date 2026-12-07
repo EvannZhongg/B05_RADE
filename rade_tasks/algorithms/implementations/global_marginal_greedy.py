@@ -6,6 +6,7 @@ from ...scene import SceneSnapshot
 def solve(
     scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
 ) -> list[int]:
+    """Return a new complete allocation without modifying scene or parameters."""
     allocation = [0] * len(scene.P)
     available = list(range(len(scene.P)))
     failure = [1.0] * len(scene.v)

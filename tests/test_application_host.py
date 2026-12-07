@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -90,18 +91,23 @@ import sys, time
 from pathlib import Path
 from interfaces.application_host import application_lock
 with application_lock(Path(sys.argv[1])):
-    print("locked", flush=True)
+    Path(sys.argv[2]).touch()
     time.sleep(60)
 """
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            ready = root / "ready"
             process = subprocess.Popen(
-                [sys.executable, "-u", "-c", code, str(root)],
+                [sys.executable, "-u", "-c", code, str(root), str(ready)],
                 cwd=Path(__file__).resolve().parents[1],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
             try:
-                self.assertEqual(process.stdout.readline().strip(), b"locked")
+                deadline = time.monotonic() + 10
+                while not ready.exists():
+                    self.assertIsNone(process.poll(), "lock process exited before acquiring the lock")
+                    self.assertLess(time.monotonic(), deadline, "lock process did not start")
+                    time.sleep(.01)
                 with self.assertRaisesRegex(RuntimeError, "already running"):
                     with application_lock(root):
                         self.fail("another process acquired the lock")

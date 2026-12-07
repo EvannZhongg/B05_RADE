@@ -8,7 +8,7 @@ import pytest
 from agent_runtime.config import SceneTaskConfig, load_scene_task_config
 from rade_tasks.algorithms.implementations import hungarian_local_search as local
 from rade_tasks.algorithms.implementations.multi_round_hungarian import solve as hungarian
-from rade_tasks.evaluation import evaluate
+from rade_tasks.evaluation import AllocationValidationError, evaluate
 from rade_tasks.scene import SceneSnapshot
 
 
@@ -44,7 +44,7 @@ def test_relocations_and_swaps_escape_hungarian_solution(matrix, requires_swap):
     assert value(scene, result) > value(scene, baseline)
 
 
-def test_descent_is_monotonic_and_reaches_relocation_swap_local_optimum():
+def test_improvement_preserves_input_and_reaches_relocation_swap_local_optimum():
     rng = random.Random(27)
     for _ in range(30):
         scene = SceneSnapshot(
@@ -52,6 +52,7 @@ def test_descent_is_monotonic_and_reaches_relocation_swap_local_optimum():
             (-10, 0, 7, 10),
         )
         start = [rng.randrange(4) for _ in scene.P]
+        original = start.copy()
         measured = []
 
         def record(snapshot, allocation):
@@ -60,7 +61,9 @@ def test_descent_is_monotonic_and_reaches_relocation_swap_local_optimum():
             return result
 
         with patch.object(local, "evaluate", side_effect=record):
-            result = local._descent(scene, start.copy(), monotonic() + 2)
+            result = local.improve_allocation(scene, start, deadline=monotonic() + 2)
+        assert start == original
+        assert result is not start
         assert measured == sorted(measured)
         final = value(scene, result)
         for worker, task in itertools.product(range(7), range(4)):
@@ -71,6 +74,59 @@ def test_descent_is_monotonic_and_reaches_relocation_swap_local_optimum():
             candidate = result.copy()
             candidate[first], candidate[second] = candidate[second], candidate[first]
             assert value(scene, candidate) <= final + 1e-10
+
+
+def test_expired_improvement_returns_independent_unchanged_allocation():
+    scene = SceneSnapshot(((.5, .7), (.8, 0), (.3, 1)), (10, 20))
+    start = [0, 0, 0]
+    with patch.object(local, "monotonic", return_value=10):
+        result = local.improve_allocation(scene, start, deadline=9)
+    assert result == start and result is not start
+    result[0] = 1
+    assert start == [0, 0, 0]
+
+
+def test_improvement_preserves_input_when_budget_expires_after_accepted_move():
+    scene = SceneSnapshot(((.1, .9), (.2, .8)), (10, 20))
+    start = [0, 0]
+    with patch.object(local, "monotonic", side_effect=[0, 0, 2]):
+        result = local.improve_allocation(scene, start, deadline=1)
+    assert result == [1, 0]
+    assert start == [0, 0] and result is not start
+    assert value(scene, result) > value(scene, start)
+
+
+@pytest.mark.parametrize("matrix", [
+    ((0, .5, .2), (.2, .8, 0), (.5, .2, .8), (.5, .5, 0), (.2, 0, .8)),
+    ((.8, 1, .5), (.5, .2, .2), (0, .5, 1), (.8, 1, 0), (.5, 1, 1)),
+])
+def test_full_recomputation_can_reject_estimated_relocations_and_swaps(matrix):
+    scene = SceneSnapshot(matrix, (10, 10, 10))
+    start = hungarian(scene, {}, seed=0)
+    initial = value(scene, start)
+    candidates = []
+
+    def reject_candidate(snapshot, allocation):
+        result = evaluate(snapshot, allocation)
+        if candidates:
+            result["expected_value"] = initial - 1
+        candidates.append(allocation.copy())
+        return result
+
+    with patch.object(local, "evaluate", side_effect=reject_candidate):
+        result = local.improve_allocation(scene, start, deadline=monotonic() + 2)
+    assert len(candidates) > 1
+    assert result == start == candidates[0]
+    assert result is not start
+
+
+@pytest.mark.parametrize("allocation", [[], [0], [0, 2], [0, -1], [0, True]])
+def test_improvement_validates_allocation_before_search(allocation):
+    scene = SceneSnapshot(((.5, .7), (.8, 0)), (10, 20))
+    original = allocation.copy()
+    with pytest.raises(AllocationValidationError):
+        local.improve_allocation(scene, allocation, deadline=monotonic() - 1)
+    assert allocation == original
 
 
 def test_expired_budget_returns_hungarian_incumbent():
@@ -84,16 +140,16 @@ def test_seed_controls_restarts_without_changing_snapshot_or_regressing():
     scene = SceneSnapshot(((.2, .8, .5), (.5, .2, .8), (1, .5, .2), (.8, 1, .5)), (10, 20, 30))
     parameters = {"budget_seconds": 2, "restarts": 4}
     perturbations = []
-    descent = local._descent
+    improve = local.improve_allocation
 
-    def record(snapshot, allocation, deadline):
+    def record(snapshot, allocation, *, deadline):
         perturbations.append(allocation.copy())
-        return descent(snapshot, allocation, deadline)
+        return improve(snapshot, allocation, deadline=deadline)
 
     results, starts = [], []
     for seed in (42, 42, 99):
         perturbations.clear()
-        with patch.object(local, "_descent", side_effect=record):
+        with patch.object(local, "improve_allocation", side_effect=record):
             results.append(local.solve(scene, parameters, seed=seed))
         starts.append(perturbations.copy())
     assert starts[0] == starts[1] and results[0] == results[1]

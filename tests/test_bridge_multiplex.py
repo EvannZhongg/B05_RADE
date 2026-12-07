@@ -13,7 +13,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from agent_core import JsonlSessionStore, Workspace
+from agent_core import JsonlSessionStore
 from interfaces.bridge_process import BridgeProcess
 from tests.bridge_fixtures import open_session_message
 
@@ -49,16 +49,17 @@ class ModelPeer(BaseHTTPRequestHandler):
         text = json.loads(text)["filename"]
         if text == "scene1_0_2_2.json":
             self.server.entered.set()
-            self.server.release.wait(15)
+            # Keep the request blocked until test cleanup, independent of peer startup time.
+            self.server.release.wait()
         tool_result = next((message for message in reversed(messages) if message["role"] == "tool"), None)
-        if text == "scene2_0_2_2.json" and tool_result is None:
+        if text.startswith("scene2_") and tool_result is None:
             name, arguments = "read_file", {"path": "marker.txt"}
             delta = {"tool_calls": [{"index": 0, "id": "call", "type": "function", "function": {
                 "name": name, "arguments": json.dumps(arguments),
             }}]}
             finish = "tool_calls"
         else:
-            delta = {"content": f"reply:{tool_result['content'] if text == 'scene2_0_2_2.json' else text}"}
+            delta = {"content": f"reply:{tool_result['content'] if text.startswith('scene2_') else text}"}
             finish = "stop"
         chunks = [
             {"id": "chat", "object": "chat.completion.chunk", "created": 1, "model": "gpt-5",
@@ -74,21 +75,24 @@ class ModelPeer(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(payload)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
 
 class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        # Loopback HTTP peers must not be sent through a developer's system proxy.
         self.enterContext(patch.dict(os.environ, {"NO_PROXY": "127.0.0.1,localhost"}))
         self.temporary = tempfile.TemporaryDirectory(prefix="RADE-multiplex-")
+        self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), ModelPeer)
+        self.addCleanup(self.http.server_close)
         self.http.entered = Event()
         self.http.release = Event()
         self.http_thread = Thread(target=self.http.serve_forever, daemon=True)
         self.http_thread.start()
+        self.addCleanup(self.http_thread.join, 2)
+        self.addCleanup(self.http.shutdown)
         self.opening = open_session_message(self.root, provider_config={
             "main_agent": {"provider": "native"},
             "providers": {"native": {
@@ -98,23 +102,17 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         })
         path = self.root / "agent_config.json"
         config = json.loads(path.read_text(encoding="utf-8"))
-        config.update(provider={"request_timeout_seconds": 5, "max_retries": 0}, memory={"enabled": False})
+        config.update(provider={"request_timeout_seconds": 60, "max_retries": 0}, memory={"enabled": False})
         config["main_agent"]["tools"]["shell"] = True
         config["main_agent"]["tools"]["read_file"] = True
         path.write_text(json.dumps(config), encoding="utf-8")
         inputs = self.root / "input"
         inputs.mkdir()
-        for filename in ("scene1_0_2_2.json", "scene1_1_2_2.json", "scene1_2_2_2.json", "scene2_0_2_2.json"):
+        for filename in ("scene1_0_2_2.json", "scene1_1_2_2.json", "scene1_2_2_2.json", "scene2_0_2_2.json", "scene2_1_2_2.json"):
             (inputs / filename).write_text('{"P":[[0.5,0],[0.5,1]],"v":[10,3]}', encoding="utf-8")
         self.bridge = await BridgeProcess.spawn(self.root, cwd=self.root)
-
-    async def asyncTearDown(self):
-        self.http.release.set()
-        await self.bridge.close()
-        self.http.shutdown()
-        self.http.server_close()
-        self.http_thread.join(2)
-        self.temporary.cleanup()
+        self.addAsyncCleanup(self.bridge.close)
+        self.addCleanup(self.http.release.set)
 
     async def until(self, channel, kind):
         events = []
@@ -182,14 +180,14 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_relative_tools_use_their_own_run_files(self):
         channels = []
-        for name in ("alpha", "beta"):
+        for index, name in enumerate(("alpha", "beta")):
             workspace = self.root / "runs" / name / "files"
             workspace.mkdir(parents=True)
             (workspace / "marker.txt").write_text(name, encoding="utf-8")
             channel = self.bridge.open_channel(name)
             channel.send({**self.opening, "session_id": name})
             await self.until(channel, "runtime_state")
-            channel.send({"type": "scene_task_start", "turn_id": "t", "scene_input": "scene2_0_2_2.json"})
+            channel.send({"type": "scene_task_start", "turn_id": "t", "scene_input": f"scene2_{index}_2_2.json"})
             channels.append(channel)
         for name, channel in zip(("alpha", "beta"), channels):
             _, events = await self.until(channel, "scene_task_completed")

@@ -8,9 +8,18 @@ from ...scene import SceneSnapshot
 from .multi_round_hungarian import solve as hungarian
 
 
-def _descent(
-    scene: SceneSnapshot, allocation: list[int], deadline: float,
+def improve_allocation(
+    scene: SceneSnapshot, allocation: list[int], *, deadline: float,
 ) -> list[int]:
+    """Return a new allocation without modifying any input.
+
+    Accept relocations and swaps only after evaluate verifies a strict improvement
+    over the current allocation. deadline is an absolute time from monotonic().
+    An expired deadline returns an unchanged copy of the validated allocation.
+    """
+    allocation = allocation.copy()
+    current_value = float(evaluate(scene, allocation)["expected_value"])
+    tolerance = 1e-12 * max(1.0, abs(current_value))
     matrix, values = scene.P, scene.v
     members: list[set[int]] = [set() for _ in values]
     failure = [1.0] * len(values)
@@ -33,8 +42,6 @@ def _descent(
 
     for task in range(len(values)):
         refresh(task)
-    current_value = float(evaluate(scene, allocation)["expected_value"])
-    tolerance = 1e-12 * max(1.0, abs(current_value))
 
     def accept(changes: dict[int, int]) -> bool:
         nonlocal current_value
@@ -100,21 +107,26 @@ def _descent(
 def solve(
     scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
 ) -> list[int]:
+    """Return a new complete allocation without modifying scene or parameters.
+
+    The fully evaluated result never scores below the Hungarian seed; randomized
+    restarts may regress internally but cannot replace a better incumbent.
+    """
     deadline = monotonic() + float(parameters["budget_seconds"])
     best = hungarian(scene, {}, seed=seed)
     best_value = float(evaluate(scene, best)["expected_value"])
-    candidate = _descent(scene, best.copy(), deadline)
+    candidate = improve_allocation(scene, best, deadline=deadline)
     rng = random.Random(seed)
     active = list(range(len(scene.P)))
     for restart in range(int(parameters["restarts"]) + 1):
         value = float(evaluate(scene, candidate)["expected_value"])
         if value > best_value:
-            best, best_value = candidate.copy(), value
+            best, best_value = candidate, value
         if restart == parameters["restarts"] or monotonic() >= deadline or not active:
             break
         # A restart may regress; only its verified improvement can replace the incumbent.
         candidate = best.copy()
         for worker in rng.sample(active, min(len(active), max(2, len(active) // 20))):
             candidate[worker] = rng.randrange(len(scene.v))
-        candidate = _descent(scene, candidate, deadline)
+        candidate = improve_allocation(scene, candidate, deadline=deadline)
     return best

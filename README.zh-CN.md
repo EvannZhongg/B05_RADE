@@ -149,6 +149,10 @@ Linux 完整测试使用普通用户权限和 Docker 默认 cgroup 挂载即可�
 
 Pytest 默认用 4 个独立进程按测试类并行运行；串行调试使用 `-n 0`，资源较少时使用 `-n 2`。完整测试包含安装包验证及真实本地 MCP 和 Shell 进程；日常迭代可用 `--ignore=tests/test_bridge_client.py` 跳过安装包验证。独立插件测试包的运行方式见 [docs/plugin-interop.md](docs/plugin-interop.md)。
 
+`conftest.py` 在 worker 启动前，将 pytest、`tempfile` 和子进程的临时文件统一放到已忽略的 `tmp/`，并统一 Python 子进程的标准输入输出为 UTF-8；保留 pytest 自动编号与锁，不要让并行运行共用固定的 `--basetemp`。每项测试结束后恢复环境变量，本地 HTTP fixture 绕过代理，其他代理配置保留。生成 Python 源码和读写 JSON 时应显式指定 UTF-8。
+
+正常路径优先由持久化回放、Runtime/Bridge 集成测试覆盖；配置校验、取消、锁竞争、部分写入失败和导出失败仍保留独立测试。`test_session_migration.py` 验证仍在维护的迁移脚本，不应仅因使用旧 Journal 样本而删除。
+
 server extra 包含 FastAPI、Uvicorn 和 WebSocket 后端；Windows、macOS 与 Linux 使用相同的安装方式。TUI 使用基础安装。
 
 前端构建、类型检查和测试：

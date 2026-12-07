@@ -32,7 +32,7 @@ agent_runtime.RuntimeHost
 
 该已验证 Qwen 路由的经验提取使用同一模型的 `enable_thinking=false` 请求设置，由现有 Provider 工厂在 Runtime 内装配；主 Agent 的推理设置不变。其他路由沿用配置的推理设置。提取输入的 `existing_memories` 仅含先前运行的经验，当前运行刚保存的实测观察不作为历史规则回灌。模型可返回合法空摘要，不为凑足经验条数生成无证据的结论。
 
-实验入口已统一为[批量请求与独立 Job](experiment-batches.md)。求解器通过共享命令执行器作为独立进程运行；应用管理两个实验执行槽位、排队与求解截止时间、取消、输出上限和结果校验。Linux 使用进程组清理普通子进程，Windows 在超时或取消时使用 `taskkill /T`。应用不设置每个求解器的 CPU、内存或 PID 硬上限。
+实验入口已统一为[批量请求与独立 Job](experiment-batches.md)。求解器通过共享命令执行器作为独立进程运行；应用管理两个实验执行槽位、排队与求解截止时间、取消、输出上限和结果校验。Linux 使用进程组清理普通子进程；Windows 在启动命令前加入 Job Object，正常结束、超时或取消时终止并等待 Job 内的子进程退出，再读取输出和释放工作目录。Job Object 仅管理进程生命周期，应用不设置每个求解器的 CPU、内存或 PID 硬上限。
 
 普通 Linux 和 Docker 默认的只读 cgroup 挂载即可运行，无须修改宿主 cgroup 版本、委派控制器或使用特权容器。部署方按实际机器与评测规则，通过 Docker 的 `--cpus`、`--memory`、`--pids-limit` 设置整个容器的资源上限，Docker 负责适配宿主 cgroup v1 或 v2。容器使用 `--init` 回收孤儿进程。
 

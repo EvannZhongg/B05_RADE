@@ -100,9 +100,9 @@ Job 的 `completed` 表示执行回调正常返回；实验是否成功仍以领
 | 求解器输出 | `max(65536, 32 × 原始处理单元数)` 字符，超出时不将完整 spool 读入父进程 |
 | 墙钟时间 | 提交时确定 `experiment_deadline = min(submitted_at + profile_timeout, scene_deadline)`；进程只使用剩余时间 |
 
-求解器直接通过 Core 的 `HostCommandExecutor` 启动，继承当前用户权限和科学计算库线程环境。POSIX 命令运行在独立进程组中，正常结束、超时或取消时清理同组子进程；Windows 超时或取消时使用 `taskkill /F /T` 终止仍活动的命令树。主动脱离进程组的子进程不在 POSIX 清理保证范围内，Windows 也不保证回收已退出父进程留下的孤儿进程。
+求解器直接通过 Core 的 `HostCommandExecutor` 启动，继承当前用户权限和科学计算库线程环境。POSIX 命令运行在独立进程组中，正常结束、超时或取消时清理同组子进程；Windows 引导进程先加入 Job Object 再启动命令，在这些路径终止并等待 Job 内所有进程退出后才读取输出和释放工作目录，父命令提前退出也不会遗留子进程。主动脱离进程组的子进程不在 POSIX 清理保证范围内。
 
-应用不要求可写 cgroup、控制器委派或 Windows Job Object。部署方通过 Docker 的 CPU、内存、PID 参数施加容器总配额，并使用 `--init` 回收孤儿进程。Docker 适配宿主 cgroup v1/v2；本进程的实验槽位不代表整台服务器的总配额，独立进程也不是不可信代码沙箱。
+应用不要求可写 cgroup 或控制器委派。Windows Job Object 仅管理进程生命周期，不设置资源配额。部署方通过 Docker 的 CPU、内存、PID 参数施加容器总配额，并使用 `--init` 回收孤儿进程。Docker 适配宿主 cgroup v1/v2；本进程的实验槽位不代表整台服务器的总配额，独立进程也不是不可信代码沙箱。
 
 ## 取消与超时
 

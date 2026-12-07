@@ -224,15 +224,15 @@ class HookTest(unittest.TestCase):
         self.assertEqual(len(provider.requests), 2)
 
     def test_failures_preserve_diagnostics_and_do_not_execute_original_tool(self):
-        for script, pattern in (
-            ("print('invalid')", "Expecting value"),
-            ("import sys; sys.exit(7)", "exited with 7"),
-            ("print('{\"decision\": \"continue\"}')", "invalid decision"),
-            ("import time; time.sleep(5)", "timed out"),
-            ("print('x' * 70000)", "output budget"),
+        for script, pattern, timeout in (
+            ("print('invalid')", "Expecting value", 10),
+            ("import sys; sys.exit(7)", "exited with 7", 10),
+            ("print('{\"decision\": \"continue\"}')", "invalid decision", 10),
+            ("import time; time.sleep(5)", "timed out", 1),
+            ("print('x' * 70000)", "output budget", 10),
         ):
             with self.subTest(script=script):
-                definition = replace(self.hooks.definitions[1], command=sys.executable, args=("-c", script), timeout_seconds=1)
+                definition = replace(self.hooks.definitions[1], command=sys.executable, args=("-c", script), timeout_seconds=timeout)
                 context = replace(self.context, hooks=HookRunner((definition,)))
                 tools = self.catalog.select(("write_file",), context)
                 with self.assertRaisesRegex(HookExecutionError, pattern):

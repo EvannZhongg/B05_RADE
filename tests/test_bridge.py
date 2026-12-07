@@ -1176,6 +1176,8 @@ class InterruptedTurnTest(BridgeTestCase):
 
         def client(**kwargs):
             kwargs.pop("http_client").close()
+            # A retried 500 would stretch the wall-clock guard without adding coverage.
+            kwargs["max_retries"] = 0
             return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(handle)))
 
         try:

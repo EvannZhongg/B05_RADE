@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import sys
@@ -242,8 +243,8 @@ class HostCommandExecutorTest(unittest.TestCase):
             if result.stderr_spool is not None:
                 result.stderr_spool.cleanup()
 
-    @unittest.skipUnless(sys.platform == "linux", "Linux process group integration")
-    def test_process_group_children_stop_on_completion_timeout_and_cancel(self) -> None:
+    @unittest.skipUnless(sys.platform == "linux" or os.name == "nt", "Command tree integration")
+    def test_children_stop_on_completion_timeout_and_cancel(self) -> None:
         for stop in ("complete", "timeout", "cancel"):
             with self.subTest(stop=stop), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -266,13 +267,29 @@ class HostCommandExecutorTest(unittest.TestCase):
                             cancellation=TurnControl(external_cancelled=marker.is_file),
                         )
                 else:
-                    result = executor.execute((sys.executable, "-c", program), 2 if stop == "timeout" else 10)
+                    result = executor.execute((sys.executable, "-c", program), 5 if stop == "timeout" else 10)
                     self.assertEqual(result.timed_out, stop == "timeout")
                     if stop == "complete":
                         self.assertEqual(result.exit_code, 0, result.stderr)
                         self.assertEqual(result.stdout.strip(), "finished")
                 self.assertTrue(marker.exists())
                 child_pid = int(marker.read_text())
+                if os.name == "nt":
+                    api = ctypes.WinDLL("kernel32", use_last_error=True)
+                    api.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+                    api.OpenProcess.restype = ctypes.c_void_p
+                    api.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+                    api.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+                    api.CloseHandle.argtypes = [ctypes.c_void_p]
+                    handle = api.OpenProcess(0x100001, False, child_pid)
+                    if handle:
+                        try:
+                            self.assertEqual(api.WaitForSingleObject(handle, 3000), 0, "child still running")
+                        finally:
+                            api.TerminateProcess(handle, 1)
+                            api.WaitForSingleObject(handle, 3000)
+                            api.CloseHandle(handle)
+                    continue
                 stat = Path(f"/proc/{child_pid}/stat")
                 deadline = time.monotonic() + 3
                 while True:

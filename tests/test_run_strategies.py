@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import tempfile
 from copy import deepcopy
 from dataclasses import replace
@@ -63,6 +65,42 @@ def run(tmp_path):
         yield runner, prepare_scene_input(tmp_path, source.name, files), session, turn_id, jobs, files
     finally:
         jobs.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows command tree integration")
+def test_solver_child_is_reaped_before_valid_result_is_persisted(run):
+    runner, scene, _, turn_id, jobs, files = run
+    marker = files.resolve_path("child.json")
+    child = (
+        "import json,os,time; from pathlib import Path; "
+        f"Path({str(marker)!r}).write_text(json.dumps([os.getpid(), str(Path.cwd())])); "
+        "time.sleep(60)"
+    )
+    files.resolve_path("solver.py").write_text(
+        "import subprocess,sys,time\nfrom pathlib import Path\n"
+        "def solve(scene, parameters, *, seed):\n"
+        f"    subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+        "    deadline = time.monotonic() + 5\n"
+        f"    while not Path({str(marker)!r}).exists() and time.monotonic() < deadline: time.sleep(.01)\n"
+        "    return [0, 0]\n",
+        encoding="utf-8",
+    )
+    try:
+        runner.strategies.register(registration())
+        submitted = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30)
+        jobs.wait_for_turn(turn_id)
+        result = runner.get(submitted["experiment_id"])
+        assert result["status"] == "completed", result["diagnostic"]
+        assert result["valid"] is True
+        assert result["metrics"]["expected_value"] == 10
+        assert json.loads(files.resolve_path(result["result_ref"]).read_text()) == {"allocation": [0, 0]}
+        _, working_directory = json.loads(marker.read_text())
+        assert not Path(working_directory).exists()
+    finally:
+        if marker.exists():
+            pid, _ = json.loads(marker.read_text())
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def test_registry_registration_validates_profiles_and_owns_its_definitions():

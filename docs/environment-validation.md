@@ -1,4 +1,4 @@
-# Linux 与 Docker 环境验证
+# Linux、Docker 与 Windows 环境验证
 
 验证日期：2026-12-07。
 
@@ -6,9 +6,9 @@
 
 执行链路为 TUI / GUI / contest → 独立 Bridge → `agent_runtime` → `agent_core`，场景解析、算法、分配校验和评分仍位于 `rade_tasks`。
 
-求解器直接使用现有 `HostCommandExecutor`，每个 Bridge 共享两个实验执行槽位。保留独立进程、提交起算的排队与执行截止时间、取消、输出上限、代码快照和结果校验。应用不设置逐求解器 CPU、内存或 PID 硬上限，不管理 cgroup 或 Windows Job Object，也不覆盖科学计算库线程变量。容器总资源由部署方通过 Docker 参数设置。
+求解器直接使用现有 `HostCommandExecutor`，每个 Bridge 共享两个实验执行槽位。保留独立进程、提交起算的排队与执行截止时间、取消、输出上限、代码快照和结果校验。应用不设置逐求解器 CPU、内存或 PID 硬上限，不管理 cgroup，也不覆盖科学计算库线程变量。容器总资源由部署方通过 Docker 参数设置。Windows Job Object 仅负责进程生命周期，不设置资源配额。
 
-POSIX 下普通子进程随命令进程组在正常结束、超时或取消时清理。Windows 超时或取消仍使用 `taskkill /F /T`。主动脱离 POSIX 进程组的子进程，以及 Windows 已退出父进程留下的孤儿进程，不属于应用清理保证范围；该执行方式不是不可信代码沙箱。
+POSIX 下普通子进程随命令进程组在正常结束、超时或取消时清理。Windows 引导进程先加入 Job Object，再启动实际命令；正常结束、超时或取消时终止并等待 Job 内所有进程退出后才读取输出和释放工作目录。主动脱离 POSIX 进程组的子进程不属于应用清理保证范围；该执行方式不是不可信代码沙箱。
 
 ## 实际验证环境
 
@@ -36,7 +36,7 @@ Python 运行依赖包含 OpenAI 2.54.0、LiteLLM 1.105.0、MCP 2.2.0、NumPy 2.
 | 生产镜像官方自测 | 10 个 `norethink` 场景全部完成并导出 |
 | 输出独立复核 | 10 个 JSON 的字段、完整分配、一基任务编号与原始 P/v 分数复算全部通过 |
 
-本机的 18 项跳过和 Docker 的 4 项跳过均为 Windows 专属检查。本次没有在 Windows 上执行测试。
+本机的 18 项跳过和 Docker 的 4 项跳过均为 Windows 专属检查。以上为原有 Linux/Docker 验证记录，不包含 Windows 生命周期修复的验证。
 
 Docker 集成范围为 `tests/test_execution.py`、`tests/test_contest.py`、`tests/test_experiments.py`、`tests/test_experiment_batches.py`、`tests/test_run_strategies.py`、`tests/test_scene_task_runner.py`。使用只读源码挂载，容器使用默认 capabilities；无需写入 cgroup。
 
@@ -68,3 +68,21 @@ docker build -t rade-contest:envtest .
 按[部署说明](contest-deployment.md)挂载输入、可写输出和配置目录，以 `--init` 启动；按实际评测机器资源选择 `--cpus`、`--memory`、`--pids-limit`。无须修改宿主机 cgroup 版本或委派控制器。
 
 本次日志与官方输出保存在 `.tmp-review/simplified/`：`rade-simplified-full.log`、`rade-simplified-docker-tests.log`、`rade-simplified-build.log`、`rade-simplified-official.log`、`official-validation.json`、`output/norethink/`。
+
+## Windows 生命周期修复补充验证
+
+环境为 Windows、CPython 3.13.12，使用项目 `.venv` 和短的项目内临时目录。修复前新增的实验回归用例稳定复现 `WinError 32`：求解器已返回合法分配，但遗留子进程占用临时工作目录，实验被记为 `failed`。修复后先终止并等待 Job 内的进程退出，实验记录为 `completed`，分配产物、复算分数和临时目录删除均通过检查。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 命令正常结束、超时、取消的子进程清理，以及实验结果持久化 | 定向测试 17 passed、7 subtests passed |
+| 完整 Python 测试（两个 worker） | 1216 passed、6 skipped、404 subtests passed；一个 Hook 测试及其一个子场景失败，CLI 报告 2 failed |
+| 安装包和 SDK 黑盒测试 | 完整测试中的五项均通过，覆盖安装后的 Shell 调用 |
+| Hook 预算调整后的相关测试 | 197 passed、28 subtests passed |
+| 静态核对 | `git diff --check`、`uv lock --check --offline` 通过 |
+
+完整测试的失败来自 Hook 诊断用例对所有分支统一使用 1 秒预算：输出超限分支在并行负载下先触发超时，导致输出预算和 Artifact 断言失败。该用例单独复跑通过。随后仅将非超时分支的测试预算改为 10 秒，专门验证超时的分支仍为 1 秒；重跑命令执行、Hook、Hook 互操作、Job、Job 控制、策略注册、批量实验、实验、场景任务及 contest 十个相关测试文件，全部通过。调整后未重复完整测试，不能将此前完整轮次写为全绿。
+
+完整轮次的 JUnit 报告保留在 `tmp/f4526e78/results.xml`。本轮未重跑 Linux/Docker 测试：Docker 服务未启动，WSL 中现有 Python 3.8 不满足项目要求；上面的 Linux/Docker 结果仍是此前验证记录。
+
+在 Job Object 引导实现上重跑完整套件（默认 4 个 worker）：1217 passed、6 skipped、405 subtests passed。该轮同时修正两处时序敏感用例：Windows 引导进程增加一次解释器启动，进程树清理用例的超时分支预算由 2 秒改为 5 秒；场景预算用例的 mock 客户端禁用重试，避免 500 重试拉长墙钟断言。

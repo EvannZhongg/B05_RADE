@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from ..turn_control import AgentCancelled
+from ._windows_job import WindowsCommandJob
 
 
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 60
@@ -144,6 +145,7 @@ def _execute_process(
         raise
 
     process = None
+    windows_job = None
     input_file = None
     timed_out = False
     try:
@@ -151,6 +153,9 @@ def _execute_process(
             input_file = tempfile.TemporaryFile()
             input_file.write(stdin)
             input_file.seek(0)
+        if os.name == "nt":
+            windows_job = WindowsCommandJob()
+            argv = windows_job.argv(argv)
         process = subprocess.Popen(
             argv,
             cwd=working_directory,
@@ -161,38 +166,42 @@ def _execute_process(
             stderr=stderr_file,
             start_new_session=True,
         )
-        while process.poll() is None:
-            if cancellation is not None and cancellation.cancelled:
-                _kill_process_tree(process)
-                process.wait()
-                raise CommandCancelled
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                _kill_process_tree(process)
-                process.wait()
-                break
-            try:
-                process.wait(timeout=min(0.1, remaining))
-            except subprocess.TimeoutExpired:
-                pass
-        # The command may exit while children in its process group still write to spools.
-        if os.name != "nt":
-            _kill_process_tree(process)
-    except BaseException:
-        if process is not None:
-            _kill_process_tree(process)
+        try:
+            while process.poll() is None:
+                if cancellation is not None and cancellation.cancelled:
+                    raise CommandCancelled
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                try:
+                    process.wait(timeout=min(0.1, remaining))
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            # Stop descendants before reading spools or releasing the working directory.
+            if windows_job is not None:
+                if process.poll() is None:
+                    process.kill()
+                windows_job.terminate()
+            else:
+                _kill_process_group(process)
             process.wait()
+    except BaseException:
         stdout_file.close()
         stderr_file.close()
         _unlink_best_effort(stdout_path)
         _unlink_best_effort(stderr_path)
         raise
     finally:
-        if input_file is not None:
-            input_file.close()
-        stdout_file.close()
-        stderr_file.close()
+        try:
+            if windows_job is not None:
+                windows_job.close()
+        finally:
+            if input_file is not None:
+                input_file.close()
+            stdout_file.close()
+            stderr_file.close()
 
     try:
         stdout, stdout_spool = _read_spooled_output(stdout_path)
@@ -270,15 +279,8 @@ def _powershell_7() -> str:
     raise RuntimeError("Windows shell requires PowerShell 7 (pwsh.exe)")
 
 
-def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
-    """Terminate the POSIX process group or the active Windows command tree."""
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        return
+def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
+    """Terminate the POSIX command process group."""
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:

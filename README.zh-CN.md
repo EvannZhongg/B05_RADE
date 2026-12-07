@@ -139,11 +139,13 @@ Python 测试使用 Mock Provider，不需要真实 API Key：
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[gui,test]"
+python -m pip install -e ".[server,test]"
 python -m pytest --durations=20
 ```
 
 在 Windows 上改用 `.venv\Scripts\Activate.ps1` 激活环境。
+
+Linux 完整测试使用普通用户权限和 Docker 默认 cgroup 挂载即可运行，无须控制器委派或特权容器。容器总 CPU、内存和 PID 上限由部署方设置，见[赛题部署文档](docs/contest-deployment.md)。
 
 Pytest 默认用 4 个独立进程按测试类并行运行；串行调试使用 `-n 0`，资源较少时使用 `-n 2`。完整测试包含安装包验证及真实本地 MCP 和 Shell 进程；日常迭代可用 `--ignore=tests/test_bridge_client.py` 跳过安装包验证。独立插件测试包的运行方式见 [docs/plugin-interop.md](docs/plugin-interop.md)。
 

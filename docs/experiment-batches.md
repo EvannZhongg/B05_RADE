@@ -4,7 +4,7 @@
 
 [赛题资料](反思式决策赛题信息/反思式决策赛题信息.md)要求在原始 `P`、`v` 上计算期望处理价值，并为每个输入分别交付关闭、开启反思的同名结果。批量实验是一次场景任务内部的候选求解，不替代场景任务，也不直接生成官方提交文件。实验继续输出零基 `allocation`，场景任务复核并选择本次最优合法结果，再导出一基 `results`。
 
-原来的调用链是 `experiment_run → ExperimentRunner.submit → JobManager → execute_strategy → HostCommandExecutor`。它已经具备独立 Job、Session Journal、求解进程取消和结果校验，适合作为批量实验的基础。缺口在于请求只能包含一个实验，没有批次关联和逐项接受结果；注册成功后入队失败的副作用没有完整反馈；内置模块在执行时仍可能读取后续修改的文件；线程池只限制 Python 工作线程，无法约束求解器子进程的实际资源。
+原来的调用链是 `experiment_run → ExperimentRunner.submit → JobManager → execute_strategy → HostCommandExecutor`。它已经具备独立 Job、Session Journal、求解进程取消和结果校验，适合作为批量实验的基础。缺口在于请求只能包含一个实验，没有批次关联和逐项接受结果；注册成功后入队失败的副作用没有完整反馈；内置模块在执行时仍可能读取后续修改的文件；实际求解需在共享实验槽位内执行。
 
 改造后的职责如下，未改变 Bridge 协议或前端执行职责：
 
@@ -15,11 +15,11 @@ experiment_run({registrations?, experiments})
        ├─ 逐项提交：request_id → 独立 experiment_id
        └─ agent_core.JobManager
             ├─ Session Journal、独立状态、结果回灌、取消
-            └─ Runtime 实验槽位 → HostCommandExecutor + 内核进程树限制
+            └─ Runtime 实验槽位 → HostCommandExecutor：独立进程、超时与取消
                  └─ rade_tasks.execute_strategy：执行、分配校验、评分
 ```
 
-批次是请求关联单位，不额外创建一个执行 Job，不建立另一套 Agent Loop 或 Session 状态。场景基线仍通过 Runtime 的单项内部接口提交，与批次成员共享准备、调度、资源限制和执行逻辑。
+批次是请求关联单位，不额外创建一个执行 Job，不建立另一套 Agent Loop 或 Session 状态。场景基线仍通过 Runtime 的单项内部接口提交，与批次成员共享准备、调度、执行预算和执行逻辑。
 
 ## 请求契约
 
@@ -84,29 +84,25 @@ Job 的 `completed` 表示执行回调正常返回；实验是否成功仍以领
 
 执行快照包含 `rade_tasks` 的 Python 代码，以及自定义求解文件或策略入口所在 Python 包；整个文件映射以 SHA-256 标识，原子保存为 `experiment_batches/code/<code_digest>.zip`。每个 Job 从捕获的内存字节创建自己的临时执行副本，使用该副本中的 worker、领域代码和算法。修改原始算法、运行文件中的策略快照或后续发布新版本，都不影响已经接受的实验。不同实验也不会共享可写的执行目录。
 
-每个 Job 的 durable details 记录版本、入口、合并后的参数、seed、profile 超时、scene_digest、task_id、code_digest/code_ref、解释器和平台、资源策略；批次成员额外记录 group_id、request_id、request_ref 与原始子请求。执行开始后补充实际可用预算、effective_timeout_seconds、资源约束和输出上限，并随 Job 终态持久化。结果反馈与查询返回 provenance，可以沿着 experiment_id 找到以上信息。
+每个 Job 的 durable details 记录版本、入口、合并后的参数、seed、profile 超时、scene_digest、task_id、code_digest/code_ref、解释器和平台、并发上限；批次成员额外记录 group_id、request_id、request_ref 与原始子请求。执行开始后补充实际可用预算、effective_timeout_seconds 和输出上限，并随 Job 终态持久化。结果反馈与查询返回 provenance，可以沿着 experiment_id 找到以上信息。
 
-分配产物继续保存 allocation_digest，使用结果作为最终提交或反思证据前校验内容摘要。代码快照固定项目 Python 源码；解释器、标准库及第三方二进制依赖仍来自安装环境，不构建虚拟机或依赖镜像。需要跨机器严格复现时，应同时保留部署镜像及依赖锁文件。这些宿主进程以当前用户权限执行，资源范围不是文件或网络权限沙箱。
+分配产物继续保存 allocation_digest，使用结果作为最终提交或反思证据前校验内容摘要。代码快照固定项目 Python 源码；解释器、标准库及第三方二进制依赖仍来自安装环境，不构建虚拟机或依赖镜像。需要跨机器严格复现时，应同时保留部署镜像及依赖锁文件。这些宿主进程以当前用户权限执行，独立进程不是文件或网络权限沙箱。
 
 ## 资源限制
 
 线程池负责运行 Job 回调；实验进程另有每个 Bridge 进程共享的 2 个执行槽位，跨本进程内的批次及 Runner 生效。profile 的 `timeout_seconds` 从实验提交开始计算，包含线程排队、执行环境准备、等待槽位与求解时间，同时受场景截止时间限制。等待可以取消；过期实验不会再启动求解进程。不同 Bridge 进程各有独立槽位，不宣称是整台服务器的全局配额。
 
-每个实际求解进程树采用固定策略，无新增 Agent 配置项：
+应用只维护以下执行约束，不设置逐求解器的 CPU、内存或进程数量硬上限：
 
-| 资源 | 上限与执行方式 |
+| 约束 | 执行方式 |
 | --- | --- |
-| CPU | 1 个逻辑核心等价配额；Windows Job CPU hard cap / Linux `cpu.max` |
-| 内存 | 512 MiB 进程树总量；Windows Job committed memory / Linux `memory.max`，禁用该组 swap |
-| 进程 | 16；Windows active process limit 包括 bootstrap；Linux `pids.max` 包括线程 |
+| 并发 | 每个 Bridge 共享两个实际实验执行槽位 |
 | 求解器输出 | `max(65536, 32 × 原始处理单元数)` 字符，超出时不将完整 spool 读入父进程 |
 | 墙钟时间 | 提交时确定 `experiment_deadline = min(submitted_at + profile_timeout, scene_deadline)`；进程只使用剩余时间 |
 
-Windows 由父进程创建命名 Job Object，bootstrap 先加入再启动求解器，子孙进程继承约束；不允许 breakaway。关闭 scope 会终止剩余子孙进程。Linux 需要 cgroup v2：运行进程所在组必须允许创建子组，并已委派 cpu、memory、pids 控制器及 `cgroup.kill`。bootstrap 先加入子组，再 exec 求解器；执行结束或取消时杀死整组并清理。
+求解器直接通过 Core 的 `HostCommandExecutor` 启动，继承当前用户权限和科学计算库线程环境。POSIX 命令运行在独立进程组中，正常结束、超时或取消时清理同组子进程；Windows 超时或取消时使用 `taskkill /F /T` 终止仍活动的命令树。主动脱离进程组的子进程不在 POSIX 清理保证范围内，Windows 也不保证回收已退出父进程留下的孤儿进程。
 
-无法创建或加入资源范围时明确失败，不退回无限制执行。普通 Docker 默认只读的 cgroup 挂载不足以运行该后端，部署方必须提供可写且已委派控制器的 cgroup；这项要求也适用于关闭反思模式的基线。容器自身的总资源限制仍由部署方施加，不能用本进程的线程池代替多 Session 的宿主总配额。
-
-内核机制参考：[Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)、[CPU hard cap](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_cpu_rate_control_information)、[Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)。
+应用不要求可写 cgroup、控制器委派或 Windows Job Object。部署方通过 Docker 的 CPU、内存、PID 参数施加容器总配额，并使用 `--init` 回收孤儿进程。Docker 适配宿主 cgroup v1/v2；本进程的实验槽位不代表整台服务器的总配额，独立进程也不是不可信代码沙箱。
 
 ## 取消与超时
 
@@ -118,6 +114,6 @@ Windows 由父进程创建命名 Job Object，bootstrap 先加入再启动求解
 | 场景预算耗尽 | 所有实验共享同一个绝对截止时间；排队或执行中的实验报告 `timed_out`、`timed_out_by=budget` |
 | 单个 profile 超时 | 提交后累计排队与执行时间耗尽时，仅该实验 `timed_out`、`timed_out_by=profile`，其他实验继续；诊断区分等待资源与执行阶段 |
 
-取消请求与停止完成是两个时刻：运行中的 Job 会先收到 token，进程树停止后才发布终态。取消范围不会影响已持久化的注册、快照和成功结果。Core 用通用取消原因记录 deadline 引起的停止，Runtime 将它解释为实验超时，场景任务仍以服务端的预算状态决定最终 `timed_out`，不会把它报告成用户主动取消。
+取消请求与停止完成是两个时刻：运行中的 Job 会先收到 token，命令及可清理的子进程停止后才发布终态。取消范围不会影响已持久化的注册、快照和成功结果。Core 用通用取消原因记录 deadline 引起的停止，Runtime 将它解释为实验超时，场景任务仍以服务端的预算状态决定最终 `timed_out`，不会把它报告成用户主动取消。
 
 已验证结果进入原子交付后可以完成，随后到达的取消不会删除既有结果。场景最终导出仍沿用现有提交点与取消规则。

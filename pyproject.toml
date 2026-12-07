@@ -29,6 +29,7 @@ test = ["pytest>=8", "pytest-xdist>=3", "pip>=24", "setuptools>=68"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 norecursedirs = ["RADE-plugin-testkit"]
 addopts = "-n 4 --dist loadscope"
 

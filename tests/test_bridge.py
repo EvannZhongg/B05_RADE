@@ -1267,7 +1267,7 @@ class InterruptedTurnTest(BridgeTestCase):
         self.assertEqual(terminal["type"], "scene_task_completed")
         self.assertEqual(terminal["runtime"]["runtime_warnings"], [])
         self.assertEqual(terminal["task"]["experience"]["status"], "empty")
-        self.assertEqual(terminal["task"]["elapsed_seconds"], 30)
+        self.assertAlmostEqual(terminal["task"]["elapsed_seconds"], 30)
         self.assertEqual(terminal["task"]["solving_elapsed_seconds"], 0)
         memory_call, = [event for event in self.session.journal if event.event_type == "memory_completed"]
         self.assertEqual(memory_call.payload["status"], "completed")

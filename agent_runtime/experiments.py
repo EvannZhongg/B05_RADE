@@ -23,7 +23,6 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from agent_core import HostCommandExecutor, JobCancelled, JobContext, JobManager, JobResult, Workspace
 from agent_core.atomic import atomic_write_bytes
 from agent_core.execution.process import CommandCancelled
-from agent_core.execution.resource_limits import ProcessLimits
 from agent_core.tools import JSONValue
 from rade_tasks.algorithms.base import Strategy, StrategyProfile
 from rade_tasks.execution import ExecutionResult, StrategyTimeout, execute_strategy
@@ -37,7 +36,6 @@ from .strategies import RunStrategies
 # Shared by all runs in this Bridge process; separate from the Job thread pool.
 MAX_ACTIVE_EXPERIMENTS = 2
 EXPERIMENT_SLOTS = BoundedSemaphore(MAX_ACTIVE_EXPERIMENTS)
-EXPERIMENT_LIMITS = ProcessLimits()
 
 
 def _capture_runtime_code() -> dict[str, bytes]:
@@ -268,7 +266,6 @@ class ExperimentRunner:
         provenance = {"code_digest": digest, "code_ref": str(code_ref),
                       "scene_shape": json.dumps([len(scene.state.snapshot.P), len(scene.state.snapshot.v)]),
                       "snapshot_entrypoint": entrypoint,
-                      "resource_limits": json.dumps(EXPERIMENT_LIMITS.to_dict()),
                       "python": sys.version, "executable": sys.executable, "platform": platform.platform(),
                       "deadline_monotonic": str(deadline), "active_experiment_limit": str(MAX_ACTIVE_EXPERIMENTS),
                       **(details or {})}
@@ -313,7 +310,7 @@ class ExperimentRunner:
             module, function = entrypoint.rsplit(":", 1)
             if module.endswith(".py"):
                 strategy = replace(strategy, entrypoint=f"{root / module}:{function}")
-            executor = HostCommandExecutor(root, limits=EXPERIMENT_LIMITS)
+            executor = HostCommandExecutor(root)
             waiting_at = monotonic()
             try:
                 with _experiment_slot(job, deadline, profile.timeout_seconds):
@@ -460,7 +457,7 @@ class ExperimentRunner:
             allocation_digest=cast(str | None, summary.get("allocation_digest")),
             provenance={key: details[key] for key in (
                 "group_id", "request_id", "request_ref", "request", "code_digest", "code_ref",
-                "resource_limits", "python", "executable", "platform",
+                "python", "executable", "platform",
                 "deadline_monotonic", "active_experiment_limit",
                 "snapshot_entrypoint",
                 "scene_shape", "experiment_deadline_monotonic", "submitted_monotonic",
@@ -498,7 +495,7 @@ def _run_process(
     if timeout <= 0:
         raise StrategyTimeout(profile_timeout, budget_remaining)
     execution_config.update(effective_timeout_seconds=timeout, budget_remaining_seconds=budget_remaining,
-                            resource_limits=EXPERIMENT_LIMITS.to_dict(), output_limit_chars=output_limit,
+                            output_limit_chars=output_limit,
                             started_at=datetime.now(timezone.utc).isoformat())
     job.report_progress({"phase": "executing", "execution": execution_config})
     try:

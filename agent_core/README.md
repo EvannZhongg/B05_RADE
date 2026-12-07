@@ -107,7 +107,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 ## 命令执行
 
-Runtime 将 `HostCommandExecutor` 注入 `ToolExecutionContext`。Shell 和命令 Hook 共用它，以当前用户的宿主权限在 Workspace 工作目录中启动进程。Windows Shell 使用 PowerShell 7，其他平台使用 `/bin/sh`。进程层负责超时、取消、进程树清理和输出 spool。Windows Shell 启用严格模式和原生命令错误处理。
+Runtime 将 `HostCommandExecutor` 注入 `ToolExecutionContext`。Shell 和命令 Hook 共用它，以当前用户的宿主权限在 Workspace 工作目录中启动进程。Windows Shell 使用 PowerShell 7，其他平台使用 `/bin/sh`。进程层负责超时、取消和输出 spool。POSIX 在命令正常结束、超时或取消时清理同进程组子进程；Windows 超时或取消时使用 `taskkill /T`。主动脱离进程组的子进程不在 POSIX 清理保证范围内，应用不提供逐命令 CPU、内存或 PID 硬配额。Windows Shell 启用严格模式和原生命令错误处理。
 
 `apply_patch`、`edit_file`、`write_file` 由 Tool 实现直接写入，沿用 Workspace 路径解析与校验。
 

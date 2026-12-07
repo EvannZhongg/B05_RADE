@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import subprocess
@@ -240,6 +241,57 @@ class HostCommandExecutorTest(unittest.TestCase):
                 result.stdout_spool.cleanup()
             if result.stderr_spool is not None:
                 result.stderr_spool.cleanup()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux process group integration")
+    def test_process_group_children_stop_on_completion_timeout_and_cancel(self) -> None:
+        for stop in ("complete", "timeout", "cancel"):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                marker = root / "child.pid"
+                child = ("import os,sys,time; from pathlib import Path; "
+                         f"Path({str(marker)!r}).write_text(str(os.getpid())); "
+                         "sys.stderr.write('ready'); sys.stderr.flush(); time.sleep(30)")
+                program = (
+                    "import subprocess,sys,time; from pathlib import Path\n"
+                    f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+                    "deadline = time.monotonic() + 5\n"
+                    f"while not Path({str(marker)!r}).exists() and time.monotonic() < deadline: time.sleep(.01)\n"
+                    + ("print('finished')\n" if stop == "complete" else "time.sleep(30)\n")
+                )
+                executor = HostCommandExecutor(root)
+                if stop == "cancel":
+                    with self.assertRaises(CommandCancelled):
+                        executor.execute(
+                            (sys.executable, "-c", program), 10,
+                            cancellation=TurnControl(external_cancelled=marker.is_file),
+                        )
+                else:
+                    result = executor.execute((sys.executable, "-c", program), 2 if stop == "timeout" else 10)
+                    self.assertEqual(result.timed_out, stop == "timeout")
+                    if stop == "complete":
+                        self.assertEqual(result.exit_code, 0, result.stderr)
+                        self.assertEqual(result.stdout.strip(), "finished")
+                self.assertTrue(marker.exists())
+                child_pid = int(marker.read_text())
+                stat = Path(f"/proc/{child_pid}/stat")
+                deadline = time.monotonic() + 3
+                while True:
+                    try:
+                        state = stat.read_text()
+                    except FileNotFoundError:
+                        break
+                    if state.split(") ", 1)[1].startswith("Z "):
+                        break
+                    self.assertLess(time.monotonic(), deadline, "child still running")
+                    time.sleep(.01)
+
+    def test_inherits_scientific_library_thread_settings(self) -> None:
+        settings = {"OPENBLAS_NUM_THREADS": "2", "OMP_NUM_THREADS": "3", "MKL_NUM_THREADS": "4"}
+        program = "import json,os; print(json.dumps({name: os.environ[name] for name in " + repr(tuple(settings)) + "}))"
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, settings):
+            result = HostCommandExecutor(Path(directory)).execute((sys.executable, "-c", program))
+            self.assertEqual(result.exit_code, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), settings)
 
     def test_retains_oversized_streams_in_spools(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

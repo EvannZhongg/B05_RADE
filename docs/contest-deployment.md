@@ -32,7 +32,11 @@ agent_runtime.RuntimeHost
 
 该已验证 Qwen 路由的经验提取使用同一模型的 `enable_thinking=false` 请求设置，由现有 Provider 工厂在 Runtime 内装配；主 Agent 的推理设置不变。其他路由沿用配置的推理设置。提取输入的 `existing_memories` 仅含先前运行的经验，当前运行刚保存的实测观察不作为历史规则回灌。模型可返回合法空摘要，不为凑足经验条数生成无证据的结论。
 
-实验入口已统一为[批量请求与独立 Job](experiment-batches.md)。所有模式的求解器都需要实际进程资源限制：Windows 使用 Job Object，Linux 使用已委派 cpu、memory、pids 控制器的可写 cgroup v2，并需要 `cgroup.kill`。普通 Docker 的默认只读 cgroup 挂载不满足该要求；以下容器启动参数只描述输入输出、配置和容器总资源，正式部署还须由宿主提供上述 cgroup 委派。缺少能力时实验会明确失败。
+实验入口已统一为[批量请求与独立 Job](experiment-batches.md)。求解器通过共享命令执行器作为独立进程运行；应用管理两个实验执行槽位、排队与求解截止时间、取消、输出上限和结果校验。Linux 使用进程组清理普通子进程，Windows 在超时或取消时使用 `taskkill /T`。应用不设置每个求解器的 CPU、内存或 PID 硬上限。
+
+普通 Linux 和 Docker 默认的只读 cgroup 挂载即可运行，无须修改宿主 cgroup 版本、委派控制器或使用特权容器。部署方按实际机器与评测规则，通过 Docker 的 `--cpus`、`--memory`、`--pids-limit` 设置整个容器的资源上限，Docker 负责适配宿主 cgroup v1 或 v2。容器使用 `--init` 回收孤儿进程。
+
+进程组清理不覆盖主动调用 `setsid` 脱离组的子进程，也不提供不可信代码的文件、网络或权限隔离；场景运行结束后退出容器，由容器生命周期清理剩余进程。
 
 ## 输入输出与配置核对
 
@@ -96,7 +100,7 @@ docker run --rm --init \
 
 镜像使用 `uv 0.10.0` 和 `uv sync --frozen --no-dev --no-editable` 安装项目。NumPy 与 SciPy 是默认运行依赖，本地与镜像中的自研算法均可直接导入，用于数组运算、匹配、数值优化、稀疏矩阵和图算法；内置算法仍使用现有标准库实现。兼容版本和平台 wheel 由 `uv.lock` 固定，完整依赖清单见该文件。镜像构建会以 warnings-as-errors 检查两库导入及 SciPy 匹配内核。
 
-受限求解进程的 BLAS 线程数跟随该进程的 CPU 配额（当前为 1），只是线程提示，不替代内核 CPU、内存和进程限制。线程变量、`workers` 与 HiGHS 的并行约束见[算法说明](../rade_tasks/algorithms/README.md)。
+求解进程继承部署环境的 BLAS/OpenMP 线程设置；应用不强制单核配额或覆盖线程变量。算法的并行设置见[算法说明](../rade_tasks/algorithms/README.md)。
 
 构建需要访问镜像仓库、Python 包源和 tiktoken 的公开词表下载地址。镜像在构建时缓存 `cl100k_base`、`o200k_base`，供 LiteLLM 的 Qwen 等模型 token 估算使用，运行时不必再次下载这两个词表。
 

@@ -140,11 +140,13 @@ Python tests use a mock provider and need no real API key:
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[gui,test]"
+python -m pip install -e ".[server,test]"
 python -m pytest --durations=20
 ```
 
 On Windows, activate the environment with `.venv\Scripts\Activate.ps1`.
+
+The Linux suite runs with ordinary user permissions and Docker's default cgroup mount. Deployment controls container-wide CPU, memory, and PID limits; no cgroup delegation or privileged container is required. See the [deployment instructions](docs/contest-deployment.md).
 
 Pytest distributes test classes across four isolated worker processes. Use `-n 0` for a serial run or `-n 2` on smaller machines. The full suite includes package installation and real local MCP and shell processes; `--ignore=tests/test_bridge_client.py` omits the package installation check during iteration. The standalone plugin testkit has its own command in [docs/plugin-interop.md](docs/plugin-interop.md).
 

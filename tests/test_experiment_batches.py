@@ -295,15 +295,15 @@ def test_strategy_without_named_default_requires_configuration_and_other_items_c
     assert runner.get(submitted["experiment_id"])["valid"]
 
 
-def test_resource_setup_failure_never_runs_solver(run):
+def test_process_start_failure_never_runs_solver(run):
     runner, _, _, turn_id, jobs, files = run
     marker = files.path / "executed"
     files.resolve_path("solver.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n" + CODE)
-    with patch("agent_core.execution.process.ProcessScope", side_effect=RuntimeError("limits unavailable")):
+    with patch("agent_core.execution.process.subprocess.Popen", side_effect=OSError("process unavailable")):
         batch = submit(run, [trial()], registrations=[registration()])
         jobs.wait_for_turn(turn_id)
     result = runner.get(batch["experiments"][0]["experiment_id"])
-    assert result["status"] == "failed" and "limits unavailable" in result["diagnostic"]["message"]
+    assert result["status"] == "failed" and "process unavailable" in result["diagnostic"]["message"]
     assert not marker.exists()
 
 

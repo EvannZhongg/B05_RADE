@@ -3,6 +3,7 @@
 !.dockerignore
 !pyproject.toml
 !uv.lock
+!requirements.txt
 !LICENSE
 !run.sh
 !agent_core/
@@ -17,6 +18,8 @@
 !interfaces/bridge/**
 !interfaces/gui/
 !interfaces/gui/__init__.py
+!scripts/
+!scripts/seed_tokenizer_cache.py
 **/__pycache__/
 **/*.py[cod]
 **/.DS_Store

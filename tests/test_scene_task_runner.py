@@ -324,3 +324,55 @@ def test_archive_cancellation_keeps_delivered_result_and_measured_evidence(scene
     assert task["status"] == "completed" and task["expected_value"] == 17
     assert task["experience"]["status"] == "cancelled" and task["experience"]["memory_ids"]
     assert json.loads(Path(task["output_path"]).read_text()) == {"results": [2, 1]}
+
+
+@pytest.mark.parametrize("error", [
+    ValueError("Missing environment variable: LLM_MODEL"),
+    RuntimeError("invalid model configuration"),
+    TimeoutError("model assembly timed out"),
+])
+def test_assembly_failure_delivers_current_baseline(scene_run, error):
+    run = scene_run
+
+    def ensure_plane(_control):
+        baseline, = run.session.jobs.values()
+        assert baseline.status == "completed"
+        raise error
+
+    outcome = run.runner.run(
+        "request", "scene1_0_2_2.json", run.root, run.root / "output", run.session, run.files, ensure_plane,
+    )
+    task = outcome.task
+    assert task["status"] == "completed"
+    assert outcome.startup_failed
+    assert task["reflection"]["status"] == "failed"
+    assert task["reflection"]["error"]["message"] == str(error)
+    assert task["expected_value"] == task["baseline_expected_value"] == 10
+    assert task["experiment_id"] == task["baseline_experiment_id"]
+    assert json.loads(Path(task["output_path"]).read_text()) == {"results": [1, 1]}
+    assert run.session.journal[-1].payload == task
+    assert len(outcome.runtime_warnings) == 1
+    run.plane.agent.run.assert_not_called()
+
+
+@pytest.mark.parametrize("stop", ["cancel", "deadline"])
+def test_stop_during_assembly_preserves_cancellation_and_timeout(scene_run, stop):
+    run = scene_run
+
+    def ensure_plane(control):
+        if stop == "cancel":
+            assert run.runner.cancel("request")
+        else:
+            run.clock.now += 5
+        control.raise_if_cancelled()
+
+    task = run.runner.run(
+        "request", "scene1_0_2_2.json", run.root, run.root / "output", run.session, run.files, ensure_plane,
+    ).task
+    output = run.root / "output/rethink/scene1_0_2_2.json"
+    assert task["status"] == ("cancelled" if stop == "cancel" else "timed_out")
+    assert output.exists() is (stop == "deadline")
+    if stop == "deadline":
+        assert task["expected_value"] == task["baseline_expected_value"] == 10
+    else:
+        assert "output_path" not in task

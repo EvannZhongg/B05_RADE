@@ -229,7 +229,9 @@ extracted `T`, `W`, `P`, and `V` features, the mode, and a run-relative
   and knowledge tools are inactive, and the terminal event has `usage: null`.
 - `rethink` gives the evaluated baseline to the Agent. After the turn, Runtime
   evaluates this task's candidates against the original input and exports the
-  highest-value allocation.
+  highest-value allocation. The baseline runs before model assembly; assembly
+  or model request failure still allows delivery of this task's verified result,
+  and `task.reflection` records the failure with a Runtime warning.
 
 Runtime writes `output/<mode>/<scene_input>` and records the task result in the Session journal.
 The latest task is available as `runtime_state.scene_task` after reopening.

@@ -1302,7 +1302,7 @@ class InterruptedTurnTest(BridgeTestCase):
 
         messages = emitted(self.stdout)[start:]
         phases = [message for message in messages if message["type"] == "runtime_state"]
-        self.assertEqual([message["phase"] for message in phases], ["running", "running", "idle"])
+        self.assertEqual([message["phase"] for message in phases], ["running", "running", "running", "idle"])
         warnings = ["Scene experience summary failed: write failed"]
         self.assertEqual(phases[-1]["runtime_warnings"], warnings)
         self.assertIsNone(phases[-1]["turn_id"])

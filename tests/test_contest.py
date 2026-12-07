@@ -15,6 +15,7 @@ from agent_runtime.config import initialize_config_directory
 @pytest.fixture
 def contest(tmp_path, request):
     requests = []
+    gateway_failure = getattr(request, "param", None) == "gateway_failure"
 
     class ModelPeer(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -27,6 +28,11 @@ def contest(tmp_path, request):
                 for path in (tmp_path / "output").rglob("*.json")
             )
             requests.append(request)
+            if gateway_failure:
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             chunks = [
                 {"id": "chat", "object": "chat.completion.chunk", "created": 1,
                  "model": "contest-test-model", "choices": [
@@ -132,3 +138,43 @@ def test_out_dir_overrides_environment_and_all_workers_are_assigned(contest):
     assert len(numbers) == 3 and all(type(number) is int and 1 <= number <= 2 for number in numbers)
     assert not (root / "output").exists()
     assert requests == []
+
+
+@pytest.mark.parametrize("missing_variable", ["LLM_MODEL", "LLM_BASE_URL", "LLM_API_KEY"])
+def test_missing_model_environment_still_exports_both_modes(contest, monkeypatch, missing_variable):
+    root, inputs, requests, run = contest
+    for variable, value in {"LLM_MODEL": "contest-test-model", "LLM_BASE_URL": "http://127.0.0.1:1/v1",
+                            "LLM_API_KEY": "test-key"}.items():
+        monkeypatch.setenv(variable, value)
+    monkeypatch.delenv(missing_variable, raising=False)
+    (root / ".RADE/provider_config.json").write_text(json.dumps({
+        "main_agent": {"provider": "contest"},
+        "providers": {"contest": {"model": "${LLM_MODEL}", "base_url": "${LLM_BASE_URL}",
+                                  "api_key": "${LLM_API_KEY}", "api": "chat_completions"}},
+    }), encoding="utf-8")
+    (inputs / "scene2_4_1_1.json").write_text('{"P":[[0.8]],"v":[10]}', encoding="utf-8")
+    result = run("--task", "all", "--test")
+    assert result.returncode == 0, result.stderr
+    tasks = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [(task["mode"], task["status"]) for task in tasks] == [
+        ("norethink", "completed"), ("rethink", "completed")]
+    assert tasks[1]["reflection"]["status"] == "failed"
+    assert missing_variable in tasks[1]["reflection"]["error"]["message"]
+    for task in tasks:
+        assert task["expected_value"] == task["baseline_expected_value"] == 8
+        assert json.loads((root / "output" / task["mode"] / "scene2_4_1_1.json").read_text()) == {"results": [1]}
+    assert requests == []
+
+
+@pytest.mark.parametrize("contest", ["gateway_failure"], indirect=True)
+def test_gateway_failure_still_exports_both_modes(contest):
+    root, inputs, requests, run = contest
+    (inputs / "scene1_4_2_2.json").write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
+    result = run()
+    assert result.returncode == 0, result.stderr
+    tasks = [json.loads(line) for line in result.stdout.splitlines()]
+    assert all(task["status"] == "completed" for task in tasks)
+    assert tasks[1]["reflection"]["status"] == "failed"
+    assert len(requests) == 1
+    for task in tasks:
+        assert json.loads((root / "output" / task["mode"] / "scene1_4_2_2.json").read_text()) == {"results": [2, 1]}

@@ -148,6 +148,7 @@ class SceneTaskRunner:
         }
         plane = None
         jobs = None
+        baseline_jobs = None
         scene = None
         assembling = False
         startup_failed = False
@@ -172,24 +173,14 @@ class SceneTaskRunner:
                 task["scene_digest"] = scene.digest
                 prompt = json.loads(scene.text)
                 prompt["mode"] = mode
+                baseline_jobs = jobs = JobManager(session)
+                jobs.set_update_callback(self.callbacks.on_job_update)
+                experiments = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files,
+                                               strategy_directory=self._config_path.parent / "strategies")
                 if mode == "norethink":
-                    jobs = JobManager(session)
-                    jobs.set_update_callback(self.callbacks.on_job_update)
-                    experiments = ExperimentRunner(BUILTIN_STRATEGIES, jobs, files,
-                                                   strategy_directory=self._config_path.parent / "strategies")
                     session.add_item("user", json.dumps(prompt, ensure_ascii=False, indent=2),
                                      timestamp_utc=datetime.now(timezone.utc))
-                    self.callbacks.on_phase("running", ())
-                else:
-                    assembling = True
-                    plane = ensure_plane(execution_control)
-                    assembling = False
-                    assert plane.agent is not None and plane.tool_context is not None and plane.jobs is not None
-                    jobs = plane.jobs
-                    experiments = plane.tool_context.experiments
-                    assert experiments is not None
-                    self.callbacks.on_phase("running", plane.runtime_warnings)
-                    plane.runtime_warnings = ()
+                self.callbacks.on_phase("running", ())
                 execution_control.raise_if_cancelled()
                 submission = experiments.submit(
                     config.baseline_strategy_id, config.baseline_config_id, scene, task_id, deadline=deadline,
@@ -208,9 +199,23 @@ class SceneTaskRunner:
                 baseline_metrics = baseline["metrics"]
                 if not baseline["valid"] or not isinstance(baseline_metrics, dict):
                     raise ValueError(f"Baseline solver failed: {baseline_reason}")
-                if plane is not None:
+                if mode == "rethink":
+                    # Baseline artifacts and Job records survive model assembly failures.
+                    baseline_jobs.close()
+                    reflection_started = True
+                    task["reflection"]["status"] = "running"
+                    assembling = True
+                    plane = ensure_plane(execution_control)
+                    assembling = False
+                    execution_control.raise_if_cancelled()
+                    assert plane.jobs is not None
                     assert plane.tool_context is not None and plane.agent is not None
                     assert reflection_control is not None
+                    jobs = plane.jobs
+                    experiments = plane.tool_context.experiments
+                    assert experiments is not None
+                    self.callbacks.on_phase("running", plane.runtime_warnings)
+                    plane.runtime_warnings = ()
                     # Establish a cheap improved allocation before exposing the scene to the model.
                     reserve = min(5.0, config.budget_seconds * 0.1)
                     now = monotonic()
@@ -258,8 +263,6 @@ class SceneTaskRunner:
                         plane.tool_context, scene=scene, deadline=deadline, knowledge=self._knowledge,
                         baseline_experiment_id=baseline_id, search=search,
                     ))
-                    reflection_started = True
-                    task["reflection"]["status"] = "running"
 
                     def on_reflection_event(event):
                         nonlocal policy_stop
@@ -298,6 +301,7 @@ class SceneTaskRunner:
                 task["reflection"].update(status="failed", error=asdict(runtime_error_info(error)))
                 raise
             except Exception as error:
+                startup_failed = assembling
                 if not reflection_started:
                     raise
                 task["reflection"].update(status="failed", error=asdict(runtime_error_info(error)))
@@ -426,8 +430,8 @@ class SceneTaskRunner:
                 except (OSError, ValueError) as error:
                     warnings.append(f"Could not persist scene experience status: {error}")
                 try:
-                    if mode == "norethink" and jobs is not None:
-                        jobs.close()
+                    if baseline_jobs is not None:
+                        baseline_jobs.close()
                 finally:
                     with self._lock:
                         self.control = None

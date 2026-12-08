@@ -127,6 +127,30 @@ export type SceneExperience = {
   error: string | null;
 };
 
+export type SceneSearchProgress = {
+  remaining_search_seconds: number;
+  pending_experiments: number;
+  available_slots: number;
+  best_experiment_id: string | null;
+  best_expected_value: number | null;
+  upper_bound: { kind: string; value: number; certificate_ref?: string } | null;
+  certified_absolute_gap: number | null;
+  idle_seconds: number;
+  comparisons: {
+    experiment_ids: string[]; before: number; after: number; gain: number;
+    elapsed_seconds: number; gain_per_second: number | null;
+  }[];
+  last_batch_gain: number | null;
+  minimum_gain: number;
+  last_batch_repeated_family: boolean;
+  tested_strategy_families: string[];
+  family_switch_required: boolean;
+  family_switches_remaining: number;
+  batches_remaining: number;
+  stop_reason: string | null;
+  next_action: string;
+};
+
 export type SceneTask = {
   task_id: string;
   filename: string;
@@ -135,6 +159,7 @@ export type SceneTask = {
   /** Time until allocation delivery, before archival and experience extraction. */
   solving_elapsed_seconds?: number;
   experience?: SceneExperience;
+  search?: SceneSearchProgress;
   reflection?: {
     status: 'skipped' | 'running' | 'completed' | 'stopped' | 'failed';
     error: RuntimeFailure | null;

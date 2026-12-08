@@ -110,3 +110,31 @@ def test_submission_rechecks_time_and_slots_without_registration_side_effects(mo
     result = policy.submit([{}], None, registrations=[{}], baseline_experiment_id="baseline")
     assert result["reason"] == "search_budget_reserved_for_delivery"
     policy.experiments.submit_batch.assert_not_called()
+
+
+def test_idle_bound_counts_pending_work_as_activity_and_stops_without_reflection(monkeypatch):
+    policy, records, clock = search(monkeypatch)
+    policy.deadline = 1000
+    policy.progress()
+    clock.now += 46
+    assert policy.progress()["stop_reason"] == "no_experiment_progress"
+
+    policy, records, clock = search(monkeypatch)
+    policy.deadline = 1000
+    submission = submit(policy, "local")
+    clock.now += 46
+    assert policy.progress()["pending_experiments"] == 1
+    assert policy.progress()["stop_reason"] is None
+    finish(records, submission, 91)
+    assert policy.progress()["stop_reason"] is None
+
+
+def test_certified_gap_and_numerical_batch_comparisons(monkeypatch):
+    policy, records, clock = search(monkeypatch)
+    policy.upper_bound = {"kind": "test", "value": 90.00001}
+    assert policy.progress()["stop_reason"] == "certified_gap_below_threshold"
+    policy.upper_bound = {"kind": "test", "value": 100}
+    candidate = submit(policy, "local")
+    finish(records, candidate, 92)
+    comparison, = policy.progress()["comparisons"]
+    assert comparison["before"] == 90 and comparison["after"] == 92 and comparison["gain"] == 2

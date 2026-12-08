@@ -21,6 +21,7 @@ from rade_tasks.memory.summaries import SummaryResult
 
 @pytest.fixture
 def scene_run(tmp_path, monkeypatch):
+    monkeypatch.setattr("agent_runtime.scene_task_runner.upper_bound", lambda scene, **kwargs: {"value": 100.0})
     config = tmp_path / "agent_config.json"
     config.write_text(json.dumps({"scene_task": {
         "budget_seconds": 5, "baseline_strategy_id": "marginal_greedy",
@@ -111,18 +112,21 @@ def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, va
     if case == "export_failure":
         output.parent.mkdir(parents=True)
         output.write_text('{"results":[1,1]}', encoding="utf-8")
-        monkeypatch.setattr("agent_runtime.scene_task_runner.atomic_write_bytes",
-                            Mock(side_effect=OSError("disk full")))
+        from agent_core.atomic import atomic_write_bytes
+
+        def fail_export(path, data):
+            if path == output:
+                raise OSError("disk full")
+            atomic_write_bytes(path, data)
+
+        monkeypatch.setattr("agent_runtime.scene_task_runner.atomic_write_bytes", fail_export)
     outcome = run.run()
     task = outcome.task
     assert task["status"] == {"cancel": "cancelled", "export_failure": "failed"}.get(case, "timed_out")
     assert run.session.journal[-1].payload == task
     assert run.jobs.get(pending_ids[0]).status == "cancelled"
     assert not run.jobs.list()
-    if value is not None and case != "corrupt":
-        run.plane.scene_memory.summarize.assert_called_once()
-    else:
-        run.plane.scene_memory.summarize.assert_not_called()
+    run.plane.scene_memory.summarize.assert_not_called()
     if case == "corrupt":
         assert len(outcome.runtime_warnings) == 1
         assert "allocation SHA256 mismatch" in outcome.runtime_warnings[0]
@@ -171,7 +175,7 @@ def test_completed_baseline_is_exported_when_deadline_prevents_reflection(scene_
 def test_deadline_without_any_valid_allocation_does_not_reuse_old_output(scene_run, monkeypatch, mode):
     run = scene_run
 
-    def timeout(*_args):
+    def timeout(*_args, **_kwargs):
         run.clock.now += 5
         return ExecutionResult("timed_out", 5, diagnostic={"code": "solver_timeout", "message": "expired"})
 
@@ -189,29 +193,25 @@ def test_deadline_without_any_valid_allocation_does_not_reuse_old_output(scene_r
     run.plane.agent.run.assert_not_called()
 
 
-@pytest.mark.parametrize("status, memory_ids, expected", [("completed", ("memory-one",), "completed"),
-                                                        ("completed", (), "empty"), ("failed", (), "failed")])
-def test_experience_status_and_total_time_survive_result_delivery(scene_run, status, memory_ids, expected):
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_measured_evidence_is_immediate_and_model_summary_is_never_called(scene_run, monkeypatch, status):
     from agent_runtime.scene_task_runner import latest_scene_task
-
     run = scene_run
-    run.plane.provider = SimpleNamespace(model_name="fake")
     run.plane.agent.run.return_value = AgentRunResult("done")
 
-    def summarize(database, task_id, **kwargs):
-        assert (run.root / "output" / "rethink" / "scene1_0_2_2.json").is_file()
-        assert latest_scene_task(run.session)["experience"]["status"] == "processing"
-        run.clock.now += 2
-        return SummaryResult(status, task_id, memory_ids, "invalid response" if status == "failed" else None)
+    def measured(database, task_id):
+        assert Path(run.root / "output/rethink/scene1_0_2_2.json").exists()
+        assert latest_scene_task(run.session)["status"] == "completed"
+        run.clock.now += .01
+        return SummaryResult(status, task_id, ("measured",), "injected" if status == "failed" else None)
 
-    run.plane.scene_memory.summarize.side_effect = summarize
+    monkeypatch.setattr("agent_runtime.scene_task_runner.summarize_measured_run", measured)
     outcome = run.run()
     assert outcome.task["status"] == "completed"
-    assert outcome.task["experience"]["status"] == expected
-    assert set(memory_ids) <= set(outcome.task["experience"]["memory_ids"])
-    assert len(outcome.task["experience"]["memory_ids"]) == 1 + len(memory_ids)
-    assert outcome.task["experience"]["elapsed_seconds"] == 2
-    assert outcome.task["elapsed_seconds"] == outcome.task["solving_elapsed_seconds"] + 2
+    assert outcome.task["experience"]["status"] == status
+    assert outcome.task["experience"]["memory_ids"] == ["measured"]
+    assert outcome.task["elapsed_seconds"] - outcome.task["solving_elapsed_seconds"] == pytest.approx(.01)
+    run.plane.scene_memory.summarize.assert_not_called()
     assert latest_scene_task(run.session) == outcome.task
 
 
@@ -249,8 +249,8 @@ def test_fast_baseline_is_reused_instead_of_rerunning_the_same_profile(scene_run
     assert outcome.task["expected_value"] == outcome.task["baseline_expected_value"] == 17
 
 
-@pytest.mark.parametrize("proposal_status, pending, stopped", [("verified", 0, True), ("verified", 1, False), ("rejected", 0, False)])
-def test_policy_stop_waits_for_jobs_and_a_verified_reflection(scene_run, proposal_status, pending, stopped):
+@pytest.mark.parametrize("proposal_status, pending, stopped", [("verified", 0, True), ("verified", 1, False), ("rejected", 0, True)])
+def test_policy_stop_waits_for_jobs_without_requiring_a_verified_reflection(scene_run, proposal_status, pending, stopped):
     from agent_core import ToolResult, ToolResultEvent
     run = scene_run
     run.plane.provider = SimpleNamespace(model_name="fake")
@@ -289,41 +289,34 @@ def test_search_window_uses_remaining_budget_and_preserves_short_scene_deadline(
     assert outcome.task["reflection"]["status"] == "completed"
 
 
-def test_archive_can_complete_after_scene_deadline_and_still_keeps_delivery_time(scene_run):
-    run = scene_run
-    def reflect(*args, **kwargs):
-        run.clock.now += 4
-        return AgentRunResult("done")
-
-    def summarize(_database, task_id, *, check_cancelled):
-        assert Path(run.root / "output/rethink/scene1_0_2_2.json").exists()
-        run.clock.now += 30
-        check_cancelled()
-        return SummaryResult("completed", task_id, ("lesson",))
-
-    run.plane.agent.run.side_effect = reflect
-    run.plane.scene_memory.summarize.side_effect = summarize
-    task = run.run().task
-    assert task["status"] == "completed" and task["expected_value"] == 17
-    assert task["solving_elapsed_seconds"] == 4 and task["elapsed_seconds"] == 34
-    assert task["experience"]["status"] == "completed"
-    assert "lesson" in task["experience"]["memory_ids"]
-
-
-@pytest.mark.parametrize("shutdown", [False, True])
-def test_archive_cancellation_keeps_delivered_result_and_measured_evidence(scene_run, shutdown):
+def test_model_archive_cannot_delay_delivery_or_next_scene(scene_run):
     run = scene_run
     run.plane.agent.run.return_value = AgentRunResult("done")
+    run.plane.scene_memory.summarize.side_effect = AssertionError("must not call model extraction")
+    first = run.run().task
+    second = run.run().task
+    assert first["status"] == second["status"] == "completed"
+    assert first["task_id"] != second["task_id"]
+    assert first["experience"]["memory_ids"] and second["experience"]["memory_ids"]
+    assert first["elapsed_seconds"] == first["solving_elapsed_seconds"]
+    assert second["elapsed_seconds"] == second["solving_elapsed_seconds"]
+    run.plane.scene_memory.summarize.assert_not_called()
 
-    def summarize(_database, _task_id, *, check_cancelled):
-        assert (run.runner.shutdown() if shutdown else run.runner.cancel("request"))
-        check_cancelled()
 
-    run.plane.scene_memory.summarize.side_effect = summarize
+def test_certified_gap_stops_without_a_model_completion_or_reflection(scene_run, monkeypatch):
+    run = scene_run
+    monkeypatch.setattr("agent_runtime.scene_task_runner.upper_bound", lambda scene, **kwargs: {"value": 17.0 + 1e-9})
+
+    def reflect(_prompt, *, runtime_context, **kwargs):
+        runtime_context()
+        raise AssertionError("model call must not be reached")
+
+    run.plane.agent.run.side_effect = reflect
     task = run.run().task
-    assert task["status"] == "completed" and task["expected_value"] == 17
-    assert task["experience"]["status"] == "cancelled" and task["experience"]["memory_ids"]
-    assert json.loads(Path(task["output_path"]).read_text()) == {"results": [2, 1]}
+    assert task["status"] == "completed"
+    assert task["reflection"]["status"] == "stopped"
+    assert task["reflection"]["stop_reason"] == "certified_gap_below_threshold"
+    assert task["search"]["certified_absolute_gap"] < 1e-8
 
 
 @pytest.mark.parametrize("error", [

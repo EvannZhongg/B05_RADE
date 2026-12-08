@@ -47,7 +47,7 @@ REGISTRATION_SCHEMA = {
 
 
 def _execution_version(entry: dict) -> str:
-    definition = {key: entry[key] for key in ("strategy_id", "parameter_schema", "profiles", "function", "source_digest")}
+    definition = {key: entry[key] for key in ("strategy_id", "parameter_schema", "profiles", "function", "source_digest", "contract_version")}
     return sha256(json.dumps(definition, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
 
 
@@ -93,7 +93,8 @@ class RunStrategies:
         code = source.read_bytes() if source_code is None else source_code
         # Syntax validation must not execute Agent-authored code in the host process.
         compile(code, str(source), "exec")
-        entry = {**deepcopy(arguments), "source_digest": sha256(code).hexdigest(), "function": arguments.get("function", "solve")}
+        entry = {**deepcopy(arguments), "source_digest": sha256(code).hexdigest(),
+                 "function": arguments.get("function", "solve"), "contract_version": 3}
         version = _execution_version(entry)
         snapshot_ref = f"strategies/{version}/solver.py"
         entry.update(version=version, snapshot_ref=snapshot_ref)

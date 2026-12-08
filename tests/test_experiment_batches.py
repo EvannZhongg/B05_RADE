@@ -41,7 +41,7 @@ def test_batch_has_independent_results_rejections_and_durable_provenance(run):
     assert first["experiment_id"] != last["experiment_id"]
     jobs.wait_for_turn(turn_id)
     reference, candidate = (runner.get(item["experiment_id"]) for item in (first, last))
-    assert reference["metrics"]["expected_value"] == 10
+    assert reference["metrics"]["expected_value"] == 17
     assert candidate["metrics"]["expected_value"] == 17
     assert reference["result_ref"] != candidate["result_ref"]
     assert reference["version"] == candidate["version"] == batch["registrations"]["authored"]["version"]
@@ -150,7 +150,7 @@ def test_queued_batch_pins_sources_profiles_and_worker_code_before_later_edits(r
     first, second = (runner.get(item["experiment_id"]) for item in batch["experiments"])
     assert first["version"] == second["version"] == version
     assert first["timeout_seconds"] == second["timeout_seconds"] == 10
-    assert first["metrics"]["expected_value"] == 10
+    assert first["metrics"]["expected_value"] == 17
     assert second["metrics"]["expected_value"] == 17
     with ZipFile(first["provenance"]["code_ref"]) as archive:
         assert archive.read("solver.py") == original_code
@@ -312,7 +312,7 @@ def test_process_start_failure_never_runs_solver(run):
 
 def test_oversized_solver_output_is_rejected_before_loading_spool(run):
     runner, _, _, turn_id, jobs, files = run
-    files.resolve_path("solver.py").write_text("def solve(scene, parameters, *, seed):\n    return [0] * 100000\n")
+    files.resolve_path("solver.py").write_text("import sys; sys.__stdout__.write('x' * 100000)\n" + CODE)
     batch = submit(run, [trial()], registrations=[registration()])
     jobs.wait_for_turn(turn_id)
     result = runner.get(batch["experiments"][0]["experiment_id"])
@@ -338,7 +338,7 @@ def test_resource_admission_is_shared_across_batches_and_independent_of_job_thre
                 entered_third.set()
         try:
             assert release.wait(5)
-            return CommandExecutionResult("solver", 0, "[0, 0]", "")
+            return CommandExecutionResult("solver", 0, json.dumps({"properties": {"status": "passed"}, "allocation": [0, 0], "elapsed_seconds": 0}), "")
         finally:
             with lock:
                 active -= 1
@@ -353,7 +353,7 @@ def test_resource_admission_is_shared_across_batches_and_independent_of_job_thre
         finally:
             release.set()
         jobs.wait_for_turn(turn_id)
-    assert calls == 4 and peak == 2
+    assert calls == 16 and peak == 2
     assert all(runner.get(item["experiment_id"])["valid"] for batch in (one, two) for item in batch["experiments"])
 
 
@@ -361,11 +361,12 @@ def test_one_solver_failure_or_profile_timeout_does_not_cancel_siblings(run):
     runner, _, _, turn_id, jobs, files = run
     files.resolve_path("solver.py").write_text(
         "from time import sleep\n"
-        "def solve(scene, parameters, *, seed):\n"
+        "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
         "    mode = parameters['mode']\n"
         "    if mode == 'timeout': sleep(60)\n"
         "    if mode == 'error': raise RuntimeError('solver error')\n"
-        "    return [True, 0] if mode == 'invalid' else [1, 0]\n"
+        "    if mode == 'invalid': return [True, 0]\n"
+        "    return incumbent.copy()\n"
     )
     modes = ["good", "invalid", "error", "timeout"]
     definition = registration(parameter_schema={
@@ -375,8 +376,8 @@ def test_one_solver_failure_or_profile_timeout_does_not_cancel_siblings(run):
     batch = submit(run, [trial(config_id=mode) for mode in modes], registrations=[definition])
     jobs.wait_for_turn(turn_id)
     results = [runner.get(item["experiment_id"]) for item in batch["experiments"]]
-    assert [result["status"] for result in results] == ["completed", "invalid", "failed", "timed_out"]
-    assert results[-1]["diagnostic"]["timed_out_by"] == "profile"
+    assert [result["status"] for result in results] == ["completed", "failed", "failed", "timed_out"]
+    assert results[-1]["diagnostic"]["timed_out_by"] == "property_checks"
     assert results[0]["valid"] is True and all(result["result_ref"] is None for result in results[1:])
 
 

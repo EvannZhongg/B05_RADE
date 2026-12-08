@@ -34,14 +34,16 @@ BUILTIN_STRATEGIES = (
     ),
     Strategy(
         strategy_id="multi_round_hungarian",
-        version="2.0.0",
+        version="3.0.0",
         description=(
             "Repeat maximum-weight Hungarian matching on current marginal gains. "
             "Each round is optimal for its weights; the full allocation is a heuristic."
         ),
         entrypoint="rade_tasks.algorithms.implementations.multi_round_hungarian:solve",
-        parameter_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        profiles={"default": StrategyProfile(parameters={}, seed=0, timeout_seconds=30)},
+        parameter_schema={"type": "object", "properties": {"kernel": {"enum": ["python", "scipy"]}},
+                          "additionalProperties": False},
+        profiles={"default": StrategyProfile(parameters={}, seed=0, timeout_seconds=30),
+                  "scipy": StrategyProfile(parameters={"kernel": "scipy"}, seed=0, timeout_seconds=30)},
     ),
     Strategy(
         strategy_id="hungarian_local_search",

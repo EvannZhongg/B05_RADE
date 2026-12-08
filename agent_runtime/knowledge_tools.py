@@ -75,6 +75,8 @@ class ReflectionProposeTool(_KnowledgeTool):
             name=self.name,
             description=(
                 "Submit a hypothesis and conclusion after comparing completed experiments from this scene task. "
+                "verified applies only to numerical comparisons; explanation_status remains untested. "
+                "Inspect automatic analysis.ablation before attributing gains to a new mechanism. "
                 "Compare two effective configurations differing in strategy/config IDs, parameters or seed, "
                 "and provide the measured effect on expected value of "
                 "experiment_id relative to reference_experiment_id. The Runtime verifies the allocations and scores."

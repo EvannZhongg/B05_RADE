@@ -382,12 +382,13 @@ class JobManager:
         with self._condition:
             return self._snapshot_locked(job_id)
 
-    def list(self) -> tuple[JobSnapshot, ...]:
+    def list(self, *, include_completed: bool = False, turn_id: str | None = None) -> tuple[JobSnapshot, ...]:
         with self._condition:
             return tuple(
                 self._snapshot_locked(job.job_id)
-                for job in self._jobs.values()
-                if job.status in {"submitted", "running"}
+                for job in (self._session.jobs.values() if include_completed else self._jobs.values())
+                if (include_completed or job.status in {"submitted", "running"})
+                and (turn_id is None or job.turn_id == turn_id)
             )
 
     def cancel(self, job_id: str) -> JobSnapshot:

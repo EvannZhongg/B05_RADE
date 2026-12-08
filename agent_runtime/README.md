@@ -120,16 +120,9 @@ SQLite 文件 `knowledge.sqlite3` 位于配置目录，由多个 Session 共享�
 最终结果必须与本次选中的实验分配一致，并通过原始场景的期望值复算。
 实验事件只保留在事件档案中，分配文件独立归档。领域模块不依赖 Core、Runtime 或前端。
 
-成功的 `rethink` 任务在 `memory.enabled` 开启时，通过当前执行面的 `MemorySummarizer` 提取至多一条候选经验。
-模型调用和取消检查由 Runtime 适配现有 Core 机制；候选校验、证据归属与事务存储由领域层负责。
-已知支持严格 Schema 的 Provider 使用原生 JSON Schema 模式；其他兼容模型使用 JSON Object，
-提示中同时提供输出 Schema，本地继续严格校验字段、枚举和证据归属。只对单元素 JSON 对象数组的响应封装进行规范化。
-
-`agent_config.json` 的 `memory.max_input_tokens` 配置摘要输入上限，默认 16384，必须为正整数。
-`memory.max_generation_tokens` 配置经验提取的输出上限，默认 `null`，不向 Provider 请求传入输出长度限制；设为正整数时按该值和模型已知输出上限中的较小值限制生成。
-输入预算沿用 `output_reserve_tokens` 为生成预留上下文；显式输出上限更大时按该上限预留。预留空间不构成输出长度限制，输出仍受模型自身限制和场景运行预算约束。
-摘要输入只投影场景统计、实测实验及配置、反思和必要错误；不重放 user 消息、源码或逐任务指标。
-优先保留场景、基线和最终选中实验，其他证据按预算选择；完整原始证据仍保留在档案中。
+成功的 `rethink` 任务在候选记忆开启时，只同步保存确定性的实测事实，包括数值比较、性质检查和消融；
+原始证据在终态后即时持久化。场景交付链不调用模型经验提取，不再额外等待最长 60 秒。
+`MemorySummarizer` 仍可由显式的离线分析调用，其结果不参与当前场景的终态判定。
 
 候选经验通过 `knowledge_evidence` 保留所有反思来源；引用实验时由服务端补全相关反思依赖。
 冲突过滤沿这些证据关系检查每个关联知识的最新状态，不使用单个反思 ID 字段。
@@ -244,85 +237,81 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 
 ## 算法实验
 
-`rade_tasks/algorithms/registry.py` 的 `StrategyRegistry.register` 是统一注册接口，校验策略的参数 JSON Schema、配置参数、种子及超时，不加载或执行求解代码。内置策略声明集中在 `rade_tasks/algorithms/builtin.py`，实现在 `implementations/`。Runtime 的 `strategies.py` 把这些声明与当前 run 的动态注册装配到同一个注册表，不使用进程级可变注册对象。每种策略声明版本、参数 Schema 和 `module:function` 或绝对 Python 文件路径加 `:function` 的入口。每个配置声明参数值、随机种子和独立进程的超时秒数。入口实现 `algorithms/base.py` 中的 `Solver`，接收不可变的 `SceneSnapshot`，按原始 `P` 的行顺序返回分配，每行必须填原始任务列的零基索引，不接受 `None` 或缺项。外部程序可以由遵循同一签名的 Python 适配器接入。
+内置声明在 `rade_tasks/algorithms/builtin.py`，实现和公开改进入口在 `rade_tasks/algorithms/implementations/`。
+Runtime 复用同一注册表、Job、进程树取消、场景预算、独立评分和原子导出。前端只消费结构化状态。
 
-默认基线使用 `multi_round_hungarian/default`：逐轮按当前边际收益执行最大权匹配，声明 30 秒求解上限。`hungarian_local_search` 从相同匹配解出发，执行单元改派、两单元任务交换和随机扰动重启，提供 `fast`（2 秒搜索预算、最多 4 次重启）与 `thorough`（30 秒搜索预算、最多 32 次重启）。随机种子控制重启，每次采纳前复算目标值，最终结果不低于匹配种子。策略、邻域和预算细节见 [算法说明](../rade_tasks/algorithms/README.md)。每个实验启动时，以配置声明的进程超时和任务剩余时间中的较小值限制求解进程，排队时间也消耗任务预算。
-
-- 场景任务初始化时将本 run 的策略目录注入 Prompt，包含策略版本、参数 Schema、配置、种子与超时；不再暴露 `strategy_list` 或 `strategy_register`。
-- 默认配置关闭 `shell`、`write_file`、`edit_file` 的 Agent 暴露，保留通用工具实现。场景 Agent 使用 `algorithm_write` 和 `algorithm_edit` 创建、覆盖或精确编辑 `files/algorithms/` 下的 `.py` 源码；这些工具不能修改场景、实验产物或策略快照。
-- `experiment_run` 接受 `strategy_id`、`config_id`，以及可选的 `version`、`parameters`、`seed`、`baseline_experiment_id`。复用现有策略时省略 `registration`；提交新代码时在该对象中提供 `source_path`、`description`、`parameter_schema`、`profiles` 和可选的 `function`（默认 `solve`），在 Runtime 内完成源码注册、执行版本快照和实验提交。每个 profile 包含 `parameters`、`seed`、`timeout_seconds`。提交返回实验 ID、状态，以及本次 `registration`（如有）。参数覆盖不修改注册表或 profile 的超时。
-- 注册只校验语法，不在宿主进程执行源码。快照保存在 `files/strategies/<version>/solver.py`，清单原子保存至 run 根部的 `strategies.json`。同 ID 再提交源码会更新后续实验，不允许替换内置 ID；已提交实验保留原快照。Runtime 重建时恢复同一 run 的清单，其他 run 不自动发现这些策略。
-- Job 完成消息直接返回策略版本和入口、实际配置、种子、耗时、合法性、`metrics`、`diagnostic` 和 `result_ref`，无需额外工具查询。默认与场景基线比较，也可指定同一场景的已完成合法实验作为对照。比较包含总价值差、改善/退化/不变任务数量，以及改善和退化各最多 5 项。Agent 复用现有 Job 自动等待和结果回灌机制。
-- 完整 `task_metrics` 保存在 Job 的 `result_summary` 和 Session Journal 中，不进入实验完成消息或知识总结模型输入；Agent 只看到有界对比。成功产物位于 `files/experiments/<id>/allocation.json`；`result_ref` 相对于 `files/`，可供 `read_file` 使用。评分和最终导出仍由原始 `P`、`v` 独立复算。
-
-例如对局部搜索增加重启次数、改变种子，其他参数继承 `fast`：
+`experiment_run` 使用批量契约：
 
 ```json
 {
-  "strategy_id": "hungarian_local_search",
-  "config_id": "fast",
-  "parameters": {"restarts": 8},
-  "seed": 42
+  "experiments": [{"strategy_id": "hungarian_local_search", "config_id": "thorough", "seed": 42}],
+  "registrations": []
 }
 ```
 
-`weakest_tasks` 附带原始零基任务索引、价值、成功概率、期望贡献、已分配单元数及原始矩阵中的候选单元数。低贡献可能源于价值低或任务不可达，不能单独视为算法缺陷。`covered_tasks` 只计成功概率大于零的任务；给零成功率组合分配单元仍是合法分配，但不计覆盖。高级诊断接口的 `comparison.task_deltas` 按原始任务列顺序给出本次与基线的贡献及其差值、分配单元数量差，保留负差值。任一方未取得合法结果时，比较差值为 `null`。
+复用源码版本时传 `version`。新增或修改源码时，在 `registrations` 数组加入
+`strategy_id`、`source_path`、`description`、`parameter_schema`、`profiles` 和可选 `function`。
+每个 profile 包含 `parameters`、`seed`、`timeout_seconds`。注册和所有执行快照在启动 Job 前完成，
+源码不在宿主进程执行。执行版本包含契约版本 **3**、源码摘要、函数、参数 Schema 和 profiles。
+不读取旧契约版本。
 
-非法分配的 `diagnostic.errors` 一次性列出所有非法行、缺失行或多余行，索引从零开始，不返回部分得分。超时的 `diagnostic` 包含 `profile_timeout_seconds`、`budget_remaining_seconds` 和 `timed_out_by="profile" | "budget"`。剩余预算记录的是实际准备启动求解进程时的值（已扣除排队等耗时），不是查询时的剩余时间；预算已耗尽时记为零，两项上限相等时归为 `budget`。`solver_elapsed_seconds` 继续记录求解进程执行链路的耗时。
-
-`reflection_propose` 依据实际参数与种子区分有效配置，因此支持同一 profile 的调参对照。查询知识后，下一次 `experiment_run` 应同时传递所选配置的精确 `version`、实际 `parameters` 和 `seed`，以复测同一调整。
-
-例如，先用 `algorithm_write` 写入 `algorithms/solver.py`：
+自研入口采用 `ImprovementSolver`，与内置从零求解的 `Solver` 区分：
 
 ```python
-def solve(scene, parameters, *, seed):
-    order = sorted(range(len(scene.P)), reverse=parameters["reverse_workers"])
-    allocation = [0] * len(scene.P)
-    remaining = [1.0] * len(scene.v)
-    for worker in order:
-        gains = [value * scene.P[worker][task] * remaining[task]
-                 for task, value in enumerate(scene.v)]
-        task = max(range(len(gains)), key=gains.__getitem__)
-        allocation[worker] = task
-        remaining[task] *= 1 - scene.P[worker][task]
-    return allocation
+from time import monotonic
+from rade_tasks.algorithms.implementations.hungarian_local_search import improve_allocation
+from rade_tasks.algorithms.implementations.block_cycle import improve_blocks
+
+
+def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):
+    if monotonic() >= deadline:
+        return incumbent.copy()
+    # Both arms share the existing search prefix. The continuation control also
+    # receives the complete per-arm allowance to test additional old-search time.
+    prefix_deadline = monotonic() + max(0, deadline - monotonic()) / 2
+    best = improve_allocation(scene, incumbent, deadline=prefix_deadline)
+    if mechanism_enabled:
+        best = improve_blocks(scene, best, seed=seed, deadline=deadline,
+                              rounds=parameters["rounds"], block_size=32)
+    return best
 ```
 
-一次调用 `experiment_run` 注册源码并提交实验：
+`scene.P` 是 tuple of tuples，`scene.v` 是 tuple；需要 `.shape` 时先 `numpy.asarray`。
+输入均不可修改，必须接收改进函数的返回值。输出为 Python `list[int]`，每个原始处理单元对应一个零基任务索引。
+结果不得低于 incumbent；截止时间是 `time.monotonic()` 的绝对值，已过期时返回独立的原分配副本。
+`mechanism_enabled=False` 只关闭新增机制，保留相同初始化和已有搜索。NumPy 与 SciPy 已安装。
 
-```json
-{
-  "strategy_id": "my_greedy",
-  "config_id": "default",
-  "registration": {
-    "source_path": "algorithms/solver.py",
-    "description": "按可调整的处理单元顺序进行边际收益分配",
-    "parameter_schema": {
-      "type": "object",
-      "properties": {
-        "reverse_workers": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "reverse_workers"
-      ],
-      "additionalProperties": false
-    },
-    "profiles": {
-      "default": {
-        "parameters": {
-          "reverse_workers": false
-        },
-        "seed": 0,
-        "timeout_seconds": 30
-      }
-    }
-  }
-}
-```
+Runtime 在提交时从本任务的已完成实验中，核验场景摘要、分配摘要和完整分配后选取最佳 incumbent；
+尚无实验时用合法的全零任务索引分配作为初始 incumbent。`baseline_experiment_id` 只指定评分对照。
+同一批内自研实验各自的消融组在提交时冻结起点，后续源码或实验不会修改它。
 
-后续只调参数时可省略源码注册字段，例如 `{"strategy_id":"my_greedy","config_id":"default","parameters":{"reverse_workers":true},"seed":42}`。动态求解器复用现有后台 Job、任务预算、取消、结果校验、评分和最终导出链路。只有完成独立校验的实验结果才参与最终导出。
+每个自研实验先在受限子进程中检查有序的小规模用例：矩形、单任务、P=0/P=1、完整合法输出、
+输入不变、已过期截止时间、非退化以及独立乘积公式复算。检查同时覆盖机制开关和每个用例的所有起点。
+失败时不投入完整场景预算，返回 `diagnostic.counterexample`、`property`、`source_frames` 和可读取的
+`diagnostic_ref`。反例是该有限有序用例集中的最小失败项，不声称是全体输入中的最小反例。
+超时还标明 `execution_stage`，区分性质检查、消融组、排队和完整预算耗尽。
+
+通过检查后自动运行三组：新增机制开启、关闭、旧局部搜索延续。三组使用相同 incumbent、seed、
+参数和相同时间配额；全部检查和子进程共用 profile 的总超时。源码参数保持原值，算法必须服从 deadline。
+三组顺序随种子轮换，实际时长单独记录。完成消息的 `analysis.ablation` 包含 `mechanism_delta`、
+`versus_continuation_delta` 和 `selected_arm`；最终保留其中最高合法结果。
+数值事实不证明作者正确实现了机制开关，也不自动验证自然语言原因。
+所有分配和完整测量保存在 `analysis.evidence_ref`，它与诊断路径均相对于 run 的 `files/`。
+`code_ref` 是审计快照，不是文件工具可读取的相对路径。
+
+`SceneSearch` 自动等待 Job，并在同次模型请求前回灌反馈；记录每批前后分数、收益与单位时间收益。
+四批上限、已有族停滞后的有限换族、有效上界 gap、45 秒无实验进展和搜索截止均由 Runtime 判断。
+有活动实验时等待其反馈，保留总截止时间；停止不依赖 `reflection_propose` 或额外模型收尾。
+`reflection.status=running` 在装配执行面前立即持久化。
+
+有效上界由 `rade_tasks.bounds` 计算。逐任务放松与 union bound 覆盖 P=1 和非正价值；P<1 时
+另外以纯 Python 的 64 步投影次梯度收紧并独立复算指数切线证书，遵守搜索截止。Bridge 通道线程不加载数值 DLL。迭代不收敛不会改变证书的上界方向。`search` 提供上界和绝对 gap，
+Ptotal 仍仅为任务总价值，不当作可达最优值。
+
+`multi_round_hungarian/scipy` 显式选择 SciPy 矩形匹配内核；默认 profile 保留 Python 内核。
+并列选择可能影响后续非线性目标。块循环 `improve_blocks` 每个已占任务移除一个单元，固定其余单元后
+求精确受限匹配，再完整评分单调采纳。它支持长循环，但不是原非线性问题的全局精确算法。
+复现实验见 [验证脚本](../scripts/validate_scene_optimization.py)。
 
 ## 模块索引
 
@@ -356,5 +345,5 @@ def solve(scene, parameters, *, seed):
 缺失或损坏的版本直接拒绝，不能改用同名当前版本。
 
 复用调用只传 `strategy_id`、`config_id`、可选 `version`、`parameters` 和 `seed`。
-提交新代码时，注册字段放入 `registration` 对象，其中 `source_path`、`description`、`parameter_schema`、`profiles` 必填。
-`registration` 和 `version` 互斥；Tool Schema 与执行校验使用同一契约。
+提交新代码时，注册字段放入 `registrations` 数组，每项的 `strategy_id`、`source_path`、`description`、`parameter_schema`、`profiles` 必填。
+执行请求放入 `experiments` 数组；Tool Schema 与执行校验使用同一契约。

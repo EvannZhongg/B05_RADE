@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { BridgeClient } from '@rade/client';
 import { PROTOCOL_VERSION } from '@rade/protocol';
 
-const jsonText = '{"P":[[0,0.5],[1,0],[0.25,0.75]],"v":[12,25]}';
+const jsonText = '{"P":[[0.5,0.5],[0.5,0.5],[0.5,0.5]],"v":[12,25]}';
 await mkdir('input', { recursive: true });
 await writeFile('input/scene1_0_3_2.json', jsonText);
 await writeFile('input/other.json', jsonText);
@@ -53,7 +53,7 @@ function handleMessage(message) {
     assert.equal(stage, 'complete');
     assert.equal(message.turn_id, 'complete');
     assert.equal(message.task.mode, 'rethink');
-    assert.equal(message.task.expected_value, 33.875);
+    assert.equal(message.task.expected_value, 24.75);
     assert.ok(message.transcript.items.some(item => item.role === 'assistant' && item.content === '完成🙂'));
     assert.ok(messages.some(item => item.type === 'user_steer_applied' && item.steer_id === 'steer-1'));
     const input = message.transcript.items.find(item => item.role === 'user').content;
@@ -62,9 +62,9 @@ function handleMessage(message) {
     assert.equal(features.filename, 'scene1_0_3_2.json');
     assert.equal(features.T.count, 2);
     assert.equal(features.W.count, 3);
-    assert.equal(features.P.positive_fraction, 0.666667);
-    assert.equal(features.P.positive_probability_mean, 0.625);
-    assert.equal(features.P.best_probability_per_task.median, 0.875);
+    assert.equal(features.P.positive_fraction, 1);
+    assert.equal(features.P.positive_probability_mean, 0.5);
+    assert.equal(features.P.best_probability_per_task.median, 0.5);
     assert.equal(features.V.total_value, 37);
     sourcePath = features.source_path;
     stage = 'cancel';
@@ -110,7 +110,8 @@ assert.equal(stage, 'done', JSON.stringify({ stage, messages, diagnostics: clien
 assert.deepEqual(problems, []);
 assert.equal(await readFile(`.RADE/runs/${ready.session_id}/files/${sourcePath}`, 'utf8'), jsonText);
 assert.equal(result.code, 0);
-assert.deepEqual(JSON.parse(await readFile('output/rethink/scene1_0_3_2.json', 'utf8')), { results: [2, 1, 2] });
+const allocation = JSON.parse(await readFile('output/rethink/scene1_0_3_2.json', 'utf8')).results;
+assert.deepEqual([...allocation].sort(), [1, 2, 2]);
 assert.equal(messages.filter(message => message.type === 'model_completed').length, 2);
 assert.ok(messages.some(message => message.type === 'assistant_delta' && message.text === '完成🙂'));
 assert.ok(messages.some(message => message.type === 'tool_result' && message.name === 'shell' && message.ok));

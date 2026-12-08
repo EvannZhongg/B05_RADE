@@ -65,7 +65,8 @@ with tempfile.TemporaryDirectory() as directory:
     (inputs / "scene1_0_1_1.json").write_text('{"P":[[0.8]],"v":[10]}', encoding="utf-8")
     turn_start = time.perf_counter()
     try:
-        with patch("agent_core.providers.openai_provider.OpenAI", side_effect=client):
+        with (patch("agent_runtime.scene_task_runner.upper_bound", return_value={"value": 100.0}),
+              patch("agent_core.providers.openai_provider.OpenAI", side_effect=client)):
             result = host.run_scene_task("benchmark", "scene1_0_1_1.json", inputs, root / "output")
         assert result.task["status"] == "completed", result
         provider = host.planes.current.provider

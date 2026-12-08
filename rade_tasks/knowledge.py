@@ -163,6 +163,7 @@ def _experiment_evidence(
             "experiment_id": record.experiment_id, "profile": _profile(record),
             "expected_value": expected_value, "result_ref": record.result_ref,
             "allocation_digest": record.allocation_digest,
+            "analysis": record.analysis,
         })
 
     return evidence
@@ -187,7 +188,8 @@ class KnowledgeService:
         self, proposal: ReflectionProposal, source: ReflectionSource, scene: SceneState,
         lookup: ExperimentLookup,
     ) -> dict:
-        reflection = {"proposal": asdict(proposal), "source": asdict(source)}
+        reflection = {"proposal": asdict(proposal), "source": asdict(source),
+                      "explanation_status": "untested"}
         try:
             evidence = _experiment_evidence(proposal, source, scene, lookup)
             reference, alternative = evidence

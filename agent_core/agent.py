@@ -279,8 +279,15 @@ class Agent:
         while True:
             continuation.raise_if_cancelled()
             continuation.apply_jobs()
+            context = None
+            if runtime_context is not None:
+                context = runtime_context()
+                # A context refresh may wait for background work. Include its
+                # completed feedback in this request rather than one call later.
+                continuation.raise_if_cancelled()
+                continuation.apply_jobs()
             request = self._context.build_request(
-                tools.definitions, runtime_context=runtime_context() if runtime_context else None,
+                tools.definitions, runtime_context=context,
             )
             token_estimate = self._context.measure_input_tokens(request)
             input_tokens = token_estimate.tokens

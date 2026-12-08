@@ -94,10 +94,9 @@ def test_default_batch_exports_both_modes_and_preserves_names(contest):
     tasks = [json.loads(line) for line in result.stdout.splitlines()]
     assert [(task["filename"], task["mode"]) for task in tasks] == [
         (name, mode) for name in ("scene1_0_2_2.json", "scene2_4_2_2.json") for mode in ("norethink", "rethink")]
-    assert len(requests) == 2
-    assert requests[0]["outputs_present"] == ["norethink/scene1_0_2_2.json"]
-    assert "rethink/scene1_0_2_2.json" in requests[1]["outputs_present"]
-    assert all(request["model"] == "contest-test-model" for request in requests)
+    assert requests == []
+    assert all(task["reflection"]["stop_reason"] == "certified_gap_below_threshold"
+               for task in tasks if task["mode"] == "rethink")
     assert len({task["task_id"] for task in tasks}) == 4
     for task in tasks:
         assert task["status"] == "completed"
@@ -169,7 +168,7 @@ def test_missing_model_environment_still_exports_both_modes(contest, monkeypatch
 @pytest.mark.parametrize("contest", ["gateway_failure"], indirect=True)
 def test_gateway_failure_still_exports_both_modes(contest):
     root, inputs, requests, run = contest
-    (inputs / "scene1_4_2_2.json").write_text('{"P":[[0.8,0.7],[1,0]],"v":[10,10]}', encoding="utf-8")
+    (inputs / "scene1_4_3_2.json").write_text('{"P":[[0.5,0.5],[0.5,0.5],[0.5,0.5]],"v":[10,10]}', encoding="utf-8")
     result = run()
     assert result.returncode == 0, result.stderr
     tasks = [json.loads(line) for line in result.stdout.splitlines()]
@@ -177,4 +176,6 @@ def test_gateway_failure_still_exports_both_modes(contest):
     assert tasks[1]["reflection"]["status"] == "failed"
     assert len(requests) == 1
     for task in tasks:
-        assert json.loads((root / "output" / task["mode"] / "scene1_4_2_2.json").read_text()) == {"results": [2, 1]}
+        result = json.loads((root / "output" / task["mode"] / "scene1_4_3_2.json").read_text())
+        assert len(result["results"]) == 3 and set(result["results"]) == {1, 2}
+        assert task["expected_value"] == 12.5

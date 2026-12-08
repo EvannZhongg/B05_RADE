@@ -26,6 +26,7 @@ from agent_core.execution.process import CommandCancelled
 from agent_core.tools import JSONValue
 from rade_tasks.algorithms.base import Strategy, StrategyProfile
 from rade_tasks.execution import ExecutionResult, StrategyTimeout, execute_strategy
+from rade_tasks.evaluation import evaluate
 from rade_tasks.experiments import ExperimentRecord, compare_experiment, query_experiment
 from rade_tasks.scene import SceneSnapshot
 
@@ -263,19 +264,40 @@ class ExperimentRunner:
         if audit is not None:
             audit("snapshot_write_completed", {"code_digest": digest, "code_ref": str(code_ref)})
         result_ref = f"experiments/{uuid4().hex}/allocation.json"
+        incumbent = None
+        incumbent_provenance = {}
+        if Path(strategy.entrypoint.rsplit(":", 1)[0]).is_absolute():
+            candidates = [self._record(job.job_id) for job in self._jobs.list(include_completed=True, turn_id=turn_id)
+                          if job.kind == "experiment" and job.details.get("task_id") == turn_id
+                          and job.details.get("scene_digest") == scene.digest]
+            candidates.sort(key=lambda record: (record.metrics or {}).get("expected_value", float("-inf")), reverse=True)
+            for record in candidates:
+                allocation = self._read_allocation(record)
+                if allocation is not None:
+                    evaluate(scene.state.snapshot, allocation)
+                    incumbent = allocation
+                    incumbent_provenance = {"incumbent_experiment_id": record.experiment_id,
+                                            "incumbent_allocation_digest": record.allocation_digest}
+                    break
+            if incumbent is None:
+                incumbent = [0] * len(scene.state.snapshot.P)
+                evaluate(scene.state.snapshot, incumbent)
+                incumbent_provenance = {"incumbent_experiment_id": "feasible_initial",
+                                        "incumbent_allocation_digest": sha256(json.dumps(
+                                            {"allocation": incumbent}, allow_nan=False).encode()).hexdigest()}
         provenance = {"code_digest": digest, "code_ref": str(code_ref),
                       "scene_shape": json.dumps([len(scene.state.snapshot.P), len(scene.state.snapshot.v)]),
                       "snapshot_entrypoint": entrypoint,
                       "python": sys.version, "executable": sys.executable, "platform": platform.platform(),
                       "deadline_monotonic": str(deadline), "active_experiment_limit": str(MAX_ACTIVE_EXPERIMENTS),
-                      **(details or {})}
+                      **incumbent_provenance, **(details or {})}
         experiment_deadline = min(deadline, monotonic() + profile.timeout_seconds)
         provenance["experiment_deadline_monotonic"] = str(experiment_deadline)
         provenance["submitted_monotonic"] = str(monotonic())
         handle = self._jobs.submit(
             "experiment", turn_id,
             lambda job: self._execute(job, strategy, config_id, profile, scene.state.snapshot, result_ref, experiment_deadline,
-                                      baseline, code, entrypoint, provenance),
+                                      baseline, code, entrypoint, provenance, incumbent),
             deadline=experiment_deadline,
             details={
                 "strategy_id": strategy.strategy_id,
@@ -297,7 +319,7 @@ class ExperimentRunner:
         self, job: JobContext, strategy: Strategy, config_id: str, profile: StrategyProfile, scene: SceneSnapshot,
         result_ref: str, deadline: float,
         baseline: ExperimentRecord | None,
-        code: dict[str, bytes], entrypoint: str, provenance: dict,
+        code: dict[str, bytes], entrypoint: str, provenance: dict, incumbent: list[int] | None,
     ) -> JobResult:
         started_at = monotonic()
         execution_config = {"queue_wait_seconds": started_at - float(provenance["submitted_monotonic"])}
@@ -322,6 +344,7 @@ class ExperimentRunner:
                             max(65536, len(scene.P) * 32),
                             scene_deadline=float(provenance["deadline_monotonic"]),
                         ),
+                        incumbent=incumbent, deadline=deadline,
                     )
             except StrategyTimeout as error:
                 execution_config.setdefault("resource_wait_seconds", monotonic() - waiting_at)
@@ -337,6 +360,15 @@ class ExperimentRunner:
             "solver_elapsed_seconds": result.elapsed_seconds,
             "execution": execution_config,
         }
+        if result.evidence:
+            evidence_ref = str(Path(result_ref).with_name("evidence.json")).replace("\\", "/")
+            atomic_write_bytes(self._files.resolve_path(evidence_ref),
+                               json.dumps(result.evidence, allow_nan=False).encode())
+            analysis = deepcopy(result.evidence)
+            analysis.pop("incumbent", None)
+            for arm in analysis.get("ablation", {}).get("arms", {}).values():
+                arm.pop("allocation", None)
+            summary["analysis"] = {**analysis, "evidence_ref": evidence_ref}
         if result.status == "completed":
             data = json.dumps({"allocation": result.allocation}, allow_nan=False).encode("utf-8")
             atomic_write_bytes(self._files.resolve_path(result_ref), data)
@@ -346,7 +378,10 @@ class ExperimentRunner:
             summary["valid"] = False
         if result.diagnostic is not None:
             diagnostic = dict(result.diagnostic)
-            if result.status == "timed_out":
+            if result.status == "timed_out" and diagnostic.get("timed_out_by") in {"property_checks", "ablation_arm"}:
+                diagnostic["stage_timeout_seconds"] = diagnostic["profile_timeout_seconds"]
+                diagnostic["profile_timeout_seconds"] = profile.timeout_seconds
+            if result.status == "timed_out" and diagnostic.get("timed_out_by") not in {"property_checks", "ablation_arm"}:
                 diagnostic["timed_out_by"] = (
                     "profile" if deadline < float(provenance["deadline_monotonic"]) else "budget"
                 )
@@ -357,6 +392,9 @@ class ExperimentRunner:
                 )
                 diagnostic["phase"] = execution_config.get("phase", "executing")
             summary["diagnostic"] = diagnostic
+            diagnostic_ref = str(Path(result_ref).with_name("diagnostic.json")).replace("\\", "/")
+            atomic_write_bytes(self._files.resolve_path(diagnostic_ref), json.dumps(diagnostic, allow_nan=False).encode())
+            summary["diagnostic"]["diagnostic_ref"] = diagnostic_ref
         if baseline is not None:
             summary["comparison"] = compare_experiment(result.metrics, result.task_metrics, baseline)
         return JobResult(
@@ -461,8 +499,10 @@ class ExperimentRunner:
                 "deadline_monotonic", "active_experiment_limit",
                 "snapshot_entrypoint",
                 "scene_shape", "experiment_deadline_monotonic", "submitted_monotonic",
+                "incumbent_experiment_id", "incumbent_allocation_digest",
             ) if key in details} | {"execution": (job.progress or {}).get("execution")
                                     if job.status in {"submitted", "running"} else terminal_summary.get("execution")},
+            analysis=summary.get("analysis", {}),
         )
 
 

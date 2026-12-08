@@ -187,7 +187,8 @@ class HostCommandExecutorTest(unittest.TestCase):
                 root = Path(directory)
                 marker = root / "child.pid"
                 child = ("import os,sys,time; from pathlib import Path; "
-                         f"Path({str(marker)!r}).write_text(str(os.getpid())); "
+                         f"marker = Path({str(marker)!r}); ready = marker.with_suffix('.ready'); "
+                         "ready.write_text(str(os.getpid())); ready.replace(marker); "
                          "sys.stderr.write('ready'); sys.stderr.flush(); time.sleep(30)")
                 program = (
                     "import subprocess,sys,time; from pathlib import Path\n"

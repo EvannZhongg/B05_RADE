@@ -26,7 +26,9 @@ from test_scene_task_runner import scene_run
 def test_cross_shape_failure_is_visible_in_current_and_archived_knowledge(run, tmp_path):
     runner, scene, session, turn_id, jobs, files = run
     files.resolve_path("solver.py").write_text(
-        "def solve(scene, parameters, *, seed):\n"
+        "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
+        "    from time import monotonic\n"
+        "    if monotonic() >= deadline or len(scene.P) < 10: return incumbent.copy()\n"
         "    a = [0] * 50\n"
         "    for i, task in enumerate(a): scene.P[i][task]\n"
         "    return a\n", encoding="utf-8",
@@ -252,7 +254,7 @@ def test_plan_schema_expresses_outcome_invariant(tmp_path):
         assert bool(errors) == (status in {"pending", "in_progress"})
 
 
-def test_expired_scene_with_delivery_still_gets_independent_extraction_budget(scene_run):
+def test_expired_scene_with_delivery_keeps_measured_facts_without_model_extraction(scene_run):
     from agent_core import AgentRunResult
     run = scene_run
     def reflect(*_args, **_kwargs):
@@ -261,15 +263,15 @@ def test_expired_scene_with_delivery_still_gets_independent_extraction_budget(sc
     run.plane.agent.run.side_effect = reflect
     outcome = run.run()
     assert outcome.task["status"] == "timed_out" and outcome.task["output_path"]
-    assert outcome.task["experience"]["status"] == "empty"
+    assert outcome.task["experience"]["status"] == "completed"
     assert len(outcome.task["experience"]["memory_ids"]) == 1
-    run.plane.scene_memory.summarize.assert_called_once()
+    run.plane.scene_memory.summarize.assert_not_called()
     memory = KnowledgeService(run.root / "knowledge.sqlite3").explain(outcome.task["experience"]["memory_ids"][0])
     assert memory["status"] == "candidate" and "17.0" in memory["summary"]
     assert memory["strategy_profiles"][0]["strategy_id"] == "hungarian_local_search"
 
 
-def test_summary_deadline_keeps_completed_delivery_and_measured_experience(scene_run):
+def test_model_summary_is_not_in_scene_delivery_path(scene_run):
     from agent_core import AgentRunResult
     from types import SimpleNamespace
     run = scene_run
@@ -281,7 +283,9 @@ def test_summary_deadline_keeps_completed_delivery_and_measured_experience(scene
     run.plane.scene_memory.summarize.side_effect = expire
     outcome = run.run()
     assert outcome.task["status"] == "completed"
-    assert outcome.task["experience"]["status"] == "timed_out"
+    assert outcome.task["experience"]["status"] == "completed"
+    run.plane.scene_memory.summarize.assert_not_called()
+    assert outcome.task["elapsed_seconds"] == outcome.task["solving_elapsed_seconds"]
     assert outcome.task["experience"]["memory_ids"]
 
 

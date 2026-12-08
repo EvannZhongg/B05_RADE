@@ -23,17 +23,22 @@ from tests.bridge_fixtures import BridgeTestCase, background_results, emitted, o
 
 
 CODE = '''from dataclasses import dataclass
+from time import monotonic
+from rade_tasks.evaluation import evaluate
 
 @dataclass
 class Choice:
     task: int
 
-def solve(scene, parameters, *, seed):
+def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):
+    if monotonic() >= deadline or scene.P != ((0.8, 0.7), (1, 0)):
+        return incumbent.copy()
     print("solver diagnostic")
     assert scene.P == ((0.8, 0.7), (1, 0))
     assert scene.v == (10, 10)
     assert seed == 42
-    return [Choice(parameters["task"]).task, 0]
+    candidate = [Choice(parameters["task"]).task, 0]
+    return candidate if evaluate(scene, candidate)["expected_value"] >= evaluate(scene, incumbent)["expected_value"] else incumbent.copy()
 '''
 
 
@@ -78,11 +83,12 @@ def test_solver_child_is_reaped_before_valid_result_is_persisted(run):
     )
     files.resolve_path("solver.py").write_text(
         "import subprocess,sys,time\nfrom pathlib import Path\n"
-        "def solve(scene, parameters, *, seed):\n"
+        "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
+        "    if time.monotonic() >= deadline or len(scene.P) != 2 or len(scene.v) != 2: return incumbent.copy()\n"
         f"    subprocess.Popen([sys.executable, '-c', {child!r}])\n"
         "    deadline = time.monotonic() + 5\n"
         f"    while not Path({str(marker)!r}).exists() and time.monotonic() < deadline: time.sleep(.01)\n"
-        "    return [0, 0]\n",
+        "    return incumbent.copy()\n",
         encoding="utf-8",
     )
     try:
@@ -92,8 +98,8 @@ def test_solver_child_is_reaped_before_valid_result_is_persisted(run):
         result = runner.get(submitted["experiment_id"])
         assert result["status"] == "completed", result["diagnostic"]
         assert result["valid"] is True
-        assert result["metrics"]["expected_value"] == 10
-        assert json.loads(files.resolve_path(result["result_ref"]).read_text()) == {"allocation": [0, 0]}
+        assert result["metrics"]["expected_value"] == 17
+        assert json.loads(files.resolve_path(result["result_ref"]).read_text()) == {"allocation": [1, 0]}
         _, working_directory = json.loads(marker.read_text())
         assert not Path(working_directory).exists()
     finally:
@@ -130,7 +136,7 @@ def test_source_edits_reregistration_and_restore_preserve_submitted_versions(run
     assert files.resolve_path(first["snapshot_ref"]).read_text(encoding="utf-8") == CODE
     assert not any(strategy.strategy_id == "authored" for strategy in BUILTIN_STRATEGIES)
     jobs.wait_for_turn(turn_id)
-    assert runner.get(old)["metrics"]["expected_value"] == 10
+    assert runner.get(old)["metrics"]["expected_value"] == 17
     assert runner.get(old)["version"] == first["version"]
     assert first["snapshot_ref"] in jobs.get(old).details["entrypoint"].replace("\\", "/")
 
@@ -140,6 +146,47 @@ def test_source_edits_reregistration_and_restore_preserve_submitted_versions(run
     jobs.wait_for_turn(turn_id)
     assert restored.get(current)["metrics"]["expected_value"] == 17
     assert restored.get(current)["version"] == second["version"]
+
+
+def test_authored_experiment_uses_verified_best_incumbent_and_paired_controls(run):
+    runner, scene, _, turn_id, jobs, files = run
+    weak = runner.submit("marginal_greedy", "default", scene, turn_id, deadline=monotonic() + 30)["experiment_id"]
+    strong = runner.submit("global_marginal_greedy", "default", scene, turn_id, deadline=monotonic() + 30)["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    jobs.drain_updates(turn_id)
+    assert not jobs.list()
+    candidate = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30,
+                              registration=registration(), baseline_experiment_id=weak)["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    record = runner.get(candidate)
+    assert record["provenance"]["incumbent_experiment_id"] == strong
+    assert record["provenance"]["incumbent_allocation_digest"] == runner.evidence(strong)[0].allocation_digest
+    assert record["analysis"]["properties"]["status"] == "passed"
+    ablation = record["analysis"]["ablation"]
+    assert ablation["mechanism_delta"] == ablation["versus_continuation_delta"] == 0
+    assert ablation["incumbent_expected_value"] == 17
+    assert ablation["budget_seconds_per_arm"] > 0
+    assert set(ablation["arms"]) == {"enabled", "disabled", "continuation"}
+    assert all("allocation" not in arm for arm in ablation["arms"].values())
+    evidence = json.loads(files.resolve_path(record["analysis"]["evidence_ref"]).read_text())
+    assert evidence["incumbent"] == [1, 0]
+    assert all(arm["allocation"] == [1, 0] for arm in evidence["ablation"]["arms"].values())
+
+
+def test_shape_error_returns_reproducible_counterexample_and_authored_line(run):
+    runner, scene, _, turn_id, jobs, files = run
+    files.resolve_path("solver.py").write_text(
+        "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
+        "    return scene.P.shape\n", encoding="utf-8")
+    candidate = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30,
+                              registration=registration())["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    diagnostic = runner.get(candidate)["diagnostic"]
+    assert diagnostic["code"] == "contract_failed" and diagnostic["phase"] == "check"
+    assert diagnostic["counterexample"]["P"] == [[0]]
+    assert diagnostic["source_frames"][-1]["line"] == 2
+    assert "scene.P.shape" in diagnostic["source_frames"][-1]["source"]
+    assert files.resolve_path(diagnostic["diagnostic_ref"]).is_file()
 
 
 def test_other_run_executes_exact_shared_version_after_current_registration_changes(run, tmp_path):
@@ -155,7 +202,7 @@ def test_other_run_executes_exact_shared_version_after_current_registration_chan
     first_id = other.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30, version=first["version"])["experiment_id"]
     second_id = other.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30, version=second["version"])["experiment_id"]
     jobs.wait_for_turn(turn_id)
-    assert other.get(first_id)["metrics"]["expected_value"] == 10
+    assert other.get(first_id)["metrics"]["expected_value"] == 17
     assert other.get(second_id)["metrics"]["expected_value"] == 17
     assert other.get(first_id)["version"] == first["version"]
     assert other_files.resolve_path(first["snapshot_ref"]).read_text(encoding="utf-8") == CODE
@@ -308,7 +355,7 @@ def test_single_tool_submission_registers_runs_and_preserves_earlier_code(run):
     assert first.error is None
     jobs.wait_for_turn(turn_id)
     first_id = first.output["experiments"][0]["experiment_id"]
-    assert runner.get(first_id)["metrics"]["expected_value"] == 10
+    assert runner.get(first_id)["metrics"]["expected_value"] == 17
     files.resolve_path("solver.py").write_text(CODE.replace('parameters["task"]', '1'), encoding="utf-8")
     second = tools.execute(ToolCall("second", "experiment_run", {
         **arguments, "experiments": [{**arguments["experiments"][0], "baseline_experiment_id": first_id}],
@@ -317,10 +364,10 @@ def test_single_tool_submission_registers_runs_and_preserves_earlier_code(run):
     jobs.wait_for_turn(turn_id)
     second_id = second.output["experiments"][0]["experiment_id"]
     assert first.output["registrations"]["authored"]["version"] != second.output["registrations"]["authored"]["version"]
-    assert runner.get(first_id)["metrics"]["expected_value"] == 10
+    assert runner.get(first_id)["metrics"]["expected_value"] == 17
     assert runner.get(second_id)["metrics"]["expected_value"] == 17
     completed = {update.job_id: update.output for update in jobs.drain_updates(turn_id) if update.status == "completed"}
-    assert completed[second_id]["comparison"]["expected_value_delta"] == 7
+    assert completed[second_id]["comparison"]["expected_value_delta"] == 0
     assert completed[second_id]["version"] == second.output["registrations"]["authored"]["version"]
     assert jobs.get(second_id).details["baseline_experiment_id"] == first_id
 
@@ -404,13 +451,13 @@ def test_invalid_combined_submission_does_not_start_jobs(run, fields):
 
 
 @pytest.mark.parametrize(("body", "status", "code"), [
-    ("return [True, 0]", "invalid", "invalid_allocation"),
-    ("raise RuntimeError('authored error')", "failed", "solver_failed"),
+    ("return [True, 0]", "failed", "contract_failed"),
+    ("raise RuntimeError('authored error')", "failed", "contract_failed"),
     ("from time import sleep; sleep(60)", "timed_out", "solver_timeout"),
 ])
 def test_authored_solvers_use_existing_validation_errors_and_timeouts(run, body, status, code):
     runner, scene, _, turn_id, jobs, files = run
-    files.resolve_path("solver.py").write_text(f"def solve(scene, parameters, *, seed):\n    {body}\n", encoding="utf-8")
+    files.resolve_path("solver.py").write_text(f"def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n    {body}\n", encoding="utf-8")
     runner.strategies.register(registration(profiles={
         "default": {"parameters": {"task": 0}, "seed": 42,
                     "timeout_seconds": 1 if status == "timed_out" else 10},
@@ -428,7 +475,7 @@ def test_authored_solver_cancellation_stops_existing_job(run):
     marker = files.path / "started"
     files.resolve_path("solver.py").write_text(
         f"from pathlib import Path\nfrom time import sleep\n"
-        f"def solve(scene, parameters, *, seed):\n    Path({str(marker)!r}).touch()\n    sleep(60)\n",
+        f"def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n    Path({str(marker)!r}).touch()\n    sleep(60)\n",
         encoding="utf-8",
     )
     runner.strategies.register(registration())
@@ -462,7 +509,10 @@ class TestAuthoredSolverBridge(BridgeTestCase):
 from scipy.optimize import linear_sum_assignment
 from scipy.sparse import csr_array
 
-def solve(scene, parameters, *, seed):
+def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):
+    from time import monotonic
+    from rade_tasks.evaluation import evaluate
+    if monotonic() >= deadline: return incumbent.copy()
     assert seed == 42
     np.testing.assert_allclose(np.linalg.solve([[3., 1.], [1., 2.]], [9., 8.]), [2., 3.])
     weights = np.asarray(scene.P) * np.asarray(scene.v)
@@ -470,7 +520,8 @@ def solve(scene, parameters, *, seed):
     rows, tasks = linear_sum_assignment(weights, maximize=True)
     allocation = np.full(len(scene.P), parameters["task"], dtype=np.int64)
     allocation[rows] = tasks
-    return allocation.tolist()
+    candidate = allocation.tolist()
+    return candidate if evaluate(scene, candidate)["expected_value"] >= evaluate(scene, incumbent)["expected_value"] else incumbent.copy()
 '''
         steps = [
             ToolCall("write", "algorithm_write", {"path": "algorithms/solver.py", "content": code}),
@@ -502,6 +553,7 @@ def solve(scene, parameters, *, seed):
             return LLMResponse(content="Solver evaluated")
 
         with (
+            patch("agent_runtime.scene_task_runner.upper_bound", return_value={"value": 100.0}),
             patch.object(plane.provider, "count_input_tokens", return_value=1),
             patch.object(plane.provider, "stream_cancellable", side_effect=respond),
         ):

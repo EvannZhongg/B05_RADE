@@ -62,4 +62,15 @@ def solve(
     scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
 ) -> list[int]:
     """Return a new complete allocation without modifying scene or parameters."""
-    return allocate_rounds(scene, maximum_weight_matching)
+    matcher = scipy_matching if parameters.get("kernel", "python") == "scipy" else maximum_weight_matching
+    return allocate_rounds(scene, matcher)
+
+
+def scipy_matching(weights: list[list[float]]) -> list[tuple[int, int]]:
+    """Rectangular maximum matching; ties may differ from the Python kernel."""
+    if not weights or not weights[0]:
+        return []
+    from scipy.optimize import linear_sum_assignment
+
+    rows, columns = linear_sum_assignment(weights, maximize=True)
+    return [(int(i), int(j)) for i, j in zip(rows, columns)]

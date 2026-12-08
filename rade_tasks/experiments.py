@@ -26,6 +26,7 @@ class ExperimentRecord:
     result_ref: str | None
     allocation_digest: str | None
     provenance: dict[str, object] = field(default_factory=dict)
+    analysis: dict[str, object] = field(default_factory=dict)
 
 
 def query_experiment(

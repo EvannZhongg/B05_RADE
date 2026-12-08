@@ -25,7 +25,7 @@ SciPy 可能提示该选项将转交后端。线程控制参考
 F = Σ_j v_j · [1 − Π_{i: allocation[i] = j}(1 − P[i][j])]
 ```
 
-所有实现遵守 `base.py` 的 `Solver` 签名；内置策略版本为 2.0.0，此版本要求完整分配，不读取旧版未分配结果：
+内置从零求解器遵守 `base.py` 的 `Solver` 签名；所有实现要求完整分配：
 
 ```python
 solve(scene, parameters, *, seed) -> list[int]
@@ -44,7 +44,10 @@ solve(scene, parameters, *, seed) -> list[int]
 Agent 使用 `algorithm_write` / `algorithm_edit` 编写 `algorithms/` 下的独立 Python 求解器，
 再在 `experiment_run` 中提供 `source_path`、描述、参数 Schema 和 profiles，一次完成注册与实验提交。
 源码以 SHA-256 快照持久化到当前 run。动态求解器与内置策略使用
-相同的 `Solver` 签名和实验执行链路，支持参数覆盖及代码修改后重新注册。
+同一实验执行链路；自研代码采用契约版本 3 的 `ImprovementSolver`：
+`solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled)`，支持参数覆盖及代码修改后重新注册。
+P/v 为 tuple，输入不得修改，返回值不得退于 incumbent。Runtime 自动执行性质检查与三组公平消融；
+准确契约、最小反例范围、诊断和骨架见 [Runtime 算法实验](../../agent_runtime/README.md#算法实验)。
 注册随同一 run 恢复，不会自动成为其他 run 的策略；完整示例见
 [Runtime 算法实验](../../agent_runtime/README.md#算法实验)。
 
@@ -52,11 +55,13 @@ Agent 使用 `algorithm_write` / `algorithm_edit` 编写 `algorithms/` 下的独
 |---|---|---:|
 | `marginal_greedy` | 按行顺序逐个选择最大边际收益任务 | `default` / `reverse`：30 秒 |
 | `global_marginal_greedy` | 每次扫描所有未分配处理单元与任务，选择最大边际收益 | `default`：30 秒 |
-| `multi_round_hungarian` | 默认基线；每轮对剩余处理单元执行矩形最大权匹配，更新失败概率后继续 | `default`：30 秒 |
+| `multi_round_hungarian` | 默认基线；每轮对剩余处理单元执行矩形最大权匹配，更新失败概率后继续 | `default` / `scipy`：30 秒 |
 | `hungarian_local_search` | 匹配种子 + 单元改派 + 两单元交换 + 随机重启 | `fast`：5 秒；`thorough`：35 秒 |
 | `multi_round_min_cost_flow` | 使用容量为 1 的最小费用流求解同样的逐轮匹配 | `default`：300 秒 |
 
-全局贪心和多轮匹配使用 `default` 配置，`parameters={}`，不引入第三方算法依赖。
+全局贪心和多轮匹配的 `default` 配置使用 `parameters={}`；`multi_round_hungarian/scipy` 使用
+`{"kernel":"scipy"}`，通过 `linear_sum_assignment(..., maximize=True)` 求矩形最大权匹配，
+并列结果可能与 Python 内核不同，因而不静默替换默认内核。
 全局贪心并列时依次优先较小的原始行索引、列索引。
 多轮匹配每轮每个任务至多新增一个处理单元，跨轮可以多人协同。
 
@@ -252,3 +257,9 @@ python -m pytest tests/test_allocation_algorithms.py tests/test_hungarian_local_
 从提供的 `greedy_solver.py`、`hungarian_solver.py` 和 `min_cost_flow_solver.py`
 提取求解内核，改为仓库的 `SceneSnapshot` 输入和零基分配列表输出。
 原脚本的批量 CSV、Markdown 报告和历史结果校验由仓库已有实验与评估流程替代。
+
+
+`block_cycle.improve_blocks(scene, allocation, *, seed, deadline, rounds=128, block_size=32)`
+从不同已占任务各取一个单元，固定其余分配，以移除后的失败概率构造精确匹配权重。
+原分配在子问题中可行，能够发现长于两点的循环；完整目标复算后才接受严格改善。
+P=1 时直接计算残余乘积，抽样不使用可能全零的概率权重。它是公开的候选改进算子，未替换默认局部搜索。

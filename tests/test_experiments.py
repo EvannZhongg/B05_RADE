@@ -105,7 +105,7 @@ def test_invalid_results_and_process_errors_are_recorded(experiment_run, mode, s
     assert result["elapsed_seconds"] > 0
     assert result["solver_elapsed_seconds"] > 0
     assert result["result_ref"] is None
-    assert not (files.path / "experiments").exists()
+    assert not list((files.path / "experiments").rglob("allocation.json"))
     feedback = next(update.output for update in jobs.drain_updates(turn_id)
                     if update.job_id == experiment_id and update.status == "completed")
     assert feedback["status"] == status
@@ -198,7 +198,7 @@ def test_can_cancel_a_running_solver(experiment_run, tmp_path):
     result = runner.get(experiment_id)
     assert result["status"] == "cancelled"
     assert result["result_ref"] is None
-    assert not (files.path / "experiments").exists()
+    assert not list((files.path / "experiments").rglob("allocation.json"))
 
 
 def test_comparison_rejects_different_source_snapshots(experiment_run, tmp_path):
@@ -309,33 +309,35 @@ def test_solver_uses_remaining_budget_when_its_job_starts(experiment_run):
     assert executor.return_value.execute.call_args.args[1] == 0.25
     assert runner.get(active["experiment_id"])["status"] == "timed_out"
     assert runner.get(expired["experiment_id"])["status"] == "timed_out"
-    assert runner.get(active["experiment_id"])["diagnostic"] == {
+    assert {k: v for k, v in runner.get(active["experiment_id"])["diagnostic"].items() if k != "diagnostic_ref"} == {
         "code": "solver_timeout", "message": "Exceeded 0.25 seconds",
         "profile_timeout_seconds": 10, "budget_remaining_seconds": .25, "timed_out_by": "budget",
         "phase": "executing",
+        "execution_stage": "builtin",
     }
     assert runner.get(expired["experiment_id"])["diagnostic"]["budget_remaining_seconds"] == 0
 
 
-def test_500_task_feedback_is_bounded_and_full_metrics_survive_restore(experiment_run, tmp_path):
+def test_500_task_feedback_is_bounded_and_full_metrics_survive_restore(experiment_run, tmp_path, monkeypatch):
     runner, _, turn_id, jobs, files, deadline = experiment_run
     probabilities = [[0.0] * 500 for _ in range(20)]
     for worker, row in enumerate(probabilities):
         row[worker], row[worker + 20] = .5, .9
     (tmp_path / "scene1_0_20_500.json").write_text(json.dumps({"P": probabilities, "v": [10] * 500}), encoding="utf-8")
     scene = prepare_scene_input(tmp_path, "scene1_0_20_500.json", files)
-    files.resolve_path("solver.py").write_text(
+    (tmp_path / "large_projection_solver.py").write_text(
         'def solve(scene, parameters, *, seed):\n'
         '    return [i + parameters["offset"] for i in range(len(scene.P))]\n', encoding="utf-8",
     )
-    registration = {
-        "strategy_id": "large", "source_path": "solver.py", "description": "Shift tasks",
-        "parameter_schema": {"type": "object", "properties": {"offset": {"type": "integer"}},
-                             "required": ["offset"], "additionalProperties": False},
-        "profiles": {"default": {"parameters": {"offset": 0}, "seed": 0, "timeout_seconds": 10}},
-    }
-    baseline_id = runner.submit("large", "default", scene, turn_id, deadline=deadline,
-                                registration=registration)["experiment_id"]
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
+    runner.strategies.registry.register(Strategy(
+        strategy_id="large", version="1", description="Feedback projection fixture",
+        entrypoint="large_projection_solver:solve",
+        parameter_schema={"type": "object", "properties": {"offset": {"type": "integer"}},
+                          "required": ["offset"], "additionalProperties": False},
+        profiles={"default": StrategyProfile({"offset": 0}, seed=0, timeout_seconds=10)},
+    ))
+    baseline_id = runner.submit("large", "default", scene, turn_id, deadline=deadline)["experiment_id"]
     jobs.wait_for_turn(turn_id)
     candidate_id = runner.submit("large", "default", scene, turn_id, deadline=deadline,
                                  parameters={"offset": 20}, baseline_experiment_id=baseline_id)["experiment_id"]
@@ -368,6 +370,8 @@ class TestExperimentBridge(BridgeTestCase):
     @pytest.fixture(autouse=True)
     def solver(self, strategy):
         self.strategy = strategy
+        with patch("agent_runtime.scene_task_runner.upper_bound", return_value={"value": 100.0}):
+            yield
 
     def test_scene_tools_submit_evaluate_compare_and_restore(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -516,7 +520,8 @@ class TestExperimentBridge(BridgeTestCase):
         assert next(event.payload for event in reversed(restored.journal)
                     if event.event_type == "application_scene_task") == result
         assert restored.journal[-1].event_type == "application_scene_task"
-        assert any(event.event_type == "memory_completed" for event in restored.journal)
+        assert not any(event.event_type == "memory_completed" for event in restored.journal)
+        assert result["experience"]["memory_ids"]
         assert restored.journal[-1].payload["status"] == "completed"
         jobs = JobManager(restored)
         self.addCleanup(jobs.close)
@@ -616,8 +621,8 @@ class TestSceneSearchBridge(BridgeTestCase):
             if "write" not in results:
                 return LLMResponse(None, tool_calls=(ToolCall("write", "algorithm_write", {
                     "path": "algorithms/row_max.py",
-                    "content": "def solve(scene, parameters, *, seed):\n"
-                               "    return [max(range(len(scene.v)), key=lambda j: row[j] * scene.v[j]) for row in scene.P]\n",
+                    "content": "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
+                               "    return incumbent.copy()\n",
                 }),))
             if "novel" not in results:
                 return LLMResponse(None, tool_calls=(ToolCall("novel", "experiment_run", {
@@ -642,7 +647,8 @@ class TestSceneSearchBridge(BridgeTestCase):
             }),))
 
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        with (patch.object(plane.provider, "count_input_tokens", return_value=1),
+        with (patch("agent_runtime.scene_task_runner.upper_bound", return_value={"value": 100.0}),
+              patch.object(plane.provider, "count_input_tokens", return_value=1),
               patch.object(plane.provider, "stream_cancellable", side_effect=respond)):
             bridge.run_scene_task({"turn_id": "search", "scene_input": source.name})
         terminal = emitted(stdout)[-1]

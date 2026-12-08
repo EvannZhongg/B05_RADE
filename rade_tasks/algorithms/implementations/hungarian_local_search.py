@@ -106,14 +106,16 @@ def improve_allocation(
 
 def solve(
     scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
+    incumbent: list[int] | None = None, deadline: float | None = None,
 ) -> list[int]:
     """Return a new complete allocation without modifying scene or parameters.
 
     The fully evaluated result never scores below the Hungarian seed; randomized
     restarts may regress internally but cannot replace a better incumbent.
     """
-    deadline = monotonic() + float(parameters["budget_seconds"])
-    best = hungarian(scene, {}, seed=seed)
+    deadline = min(deadline if deadline is not None else float("inf"),
+                   monotonic() + float(parameters["budget_seconds"]))
+    best = hungarian(scene, {}, seed=seed) if incumbent is None else incumbent.copy()
     best_value = float(evaluate(scene, best)["expected_value"])
     candidate = improve_allocation(scene, best, deadline=deadline)
     rng = random.Random(seed)

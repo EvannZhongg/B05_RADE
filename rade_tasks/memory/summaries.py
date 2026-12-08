@@ -304,7 +304,8 @@ def summarize_measured_run(database: Path, scene_run_id: str) -> SummaryResult:
                        f"baseline {evidence.scene_run['baseline_expected_value']}; job elapsed {content.get('elapsed_seconds')} seconds.",
             "problem": "Select a strategy using measured scene outcomes", "cause": None,
             "strategy": _json(strategy),
-            "outcome": _json({"status": status, "expected_value": score, "diagnostic": result.get("diagnostic")}),
+            "outcome": _json({"status": status, "expected_value": score, "diagnostic": result.get("diagnostic"),
+                              "analysis": result.get("analysis", {})}),
             "experience_rule": f"For shape {shape}, validate {strategy['strategy_id']}@{strategy['version']} "
                                f"profile {strategy['config_id']} against the baseline within the scene budget; "
                                f"the observed outcome was {status}. Other shapes and configurations remain untested.",

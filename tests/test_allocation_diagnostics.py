@@ -27,7 +27,7 @@ def test_all_invalid_rows_are_reported_without_partial_scores(allocation, expect
     assert [(error["worker_index"], error["code"]) for error in caught.value.errors] == expected
     strategy = BUILTIN_STRATEGIES[0]
     result = execute_strategy(strategy, strategy.profiles["default"], SCENE,
-                              lambda *_: json.dumps(allocation))
+                              lambda *_: json.dumps({"allocation": allocation}))
     assert result.status == "invalid"
     assert result.metrics is None and result.task_metrics is None
     assert result.diagnostic["errors"] == caught.value.errors

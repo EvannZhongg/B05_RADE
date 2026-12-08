@@ -20,6 +20,21 @@ class Solver(Protocol):
         ...
 
 
+class ImprovementSolver(Protocol):
+    """Authored contract v3: immutable inputs, warm start and isolated mechanism."""
+
+    def __call__(self, scene: SceneSnapshot, parameters: dict[str, object], *, seed: int,
+                 incumbent: list[int], deadline: float, mechanism_enabled: bool) -> list[int]:
+        """Return a complete nonregressing allocation before monotonic deadline.
+
+        P and v are tuples. Copy incumbent before changing it. An expired
+        deadline returns its unchanged copy. Disable only the new mechanism
+        when mechanism_enabled=False, retaining identical initialization and
+        existing search. Consume the return values of improvement functions.
+        """
+        ...
+
+
 @dataclass(frozen=True)
 class StrategyProfile:
     parameters: dict[str, object]

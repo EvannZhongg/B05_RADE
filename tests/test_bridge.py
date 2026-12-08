@@ -818,6 +818,8 @@ class InterruptedTurnTest(BridgeTestCase):
     """A turn keeps the transcript it produced before it ended early."""
 
     def setUp(self) -> None:
+        # These tests exercise model and transport behavior beyond optimality.
+        self.enterContext(patch("agent_runtime.scene_task_runner.upper_bound", return_value={"value": 100.0}))
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
@@ -963,7 +965,7 @@ class InterruptedTurnTest(BridgeTestCase):
                 "scene_input": "scene1_1_2_2.json",
             })
 
-        self.assertEqual(stream.call_count, 2)
+        self.assertEqual(stream.call_count, 1)
         request = stream.call_args_list[0].args[0]
         user_message, = (message for message in request.messages if message.role == "user")
         self.assertIsInstance(user_message.content, str)
@@ -978,7 +980,9 @@ class InterruptedTurnTest(BridgeTestCase):
         self.assertEqual(features["V"]["top_10_percent_value_share"], 0.714286)
         source = self.bridge.host.sessions.files.path / features["source_path"]
         self.assertEqual(source.read_bytes(), text.encode("utf-8"))
-        self.assertEqual(list(source.parent.iterdir()), [source])
+        certificate = self.bridge.host.sessions.files.path / features["search"]["upper_bound"]["certificate_ref"]
+        self.assertEqual(set(source.parent.iterdir()), {source, certificate})
+        self.assertEqual(json.loads(certificate.read_text())["value"], 100.0)
         messages = emitted(self.stdout)
         self.assertTrue(any(event["type"] == "scene_task_failed" and event["turn_id"] == "outside" for event in messages))
         completed = next(event for event in messages if event["type"] == "scene_task_completed")
@@ -1240,7 +1244,7 @@ class InterruptedTurnTest(BridgeTestCase):
             output = Path(event["task"]["output_path"])
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"results": [1, 2]} if event["task"]["mode"] == "rethink" else {"results": [1, 1]})
 
-    def test_memory_request_uses_an_independent_budget_after_export(self) -> None:
+    def test_delivery_archives_measured_facts_without_a_model_request(self) -> None:
         config_path = self.root / "agent_config.json"
         config = json.loads(config_path.read_text(encoding="utf-8"))
         config["scene_task"] = {"budget_seconds": 5}
@@ -1270,15 +1274,14 @@ class InterruptedTurnTest(BridgeTestCase):
         terminal = emitted(self.stdout)[-1]
         self.assertEqual(terminal["type"], "scene_task_completed")
         self.assertEqual(terminal["runtime"]["runtime_warnings"], [])
-        self.assertEqual(terminal["task"]["experience"]["status"], "empty")
-        self.assertAlmostEqual(terminal["task"]["elapsed_seconds"], 30)
+        self.assertEqual(terminal["task"]["experience"]["status"], "completed")
+        self.assertAlmostEqual(terminal["task"]["elapsed_seconds"], 0)
         self.assertEqual(terminal["task"]["solving_elapsed_seconds"], 0)
-        memory_call, = [event for event in self.session.journal if event.event_type == "memory_completed"]
-        self.assertEqual(memory_call.payload["status"], "completed")
+        self.assertFalse(any(event.event_type == "memory_completed" for event in self.session.journal))
         with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM memories").fetchone()[0], 1)
             self.assertEqual(dict(db.execute("SELECT summary_method, status FROM summary_runs")),
-                             {"llm_extended": "completed", "deterministic": "completed"})
+                             {"deterministic": "completed"})
 
     def test_failed_reflection_delivers_and_archives_evidence(self) -> None:
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
@@ -1287,7 +1290,7 @@ class InterruptedTurnTest(BridgeTestCase):
 
         self.bridge.run_scene_task({"turn_id": "t1", "scene_input": "scene1_0_2_2.json"})
 
-        summarize.assert_called_once()
+        summarize.assert_not_called()
         with closing(sqlite3.connect(self.root / "knowledge.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT status FROM scene_runs").fetchone()[0], "completed")
             self.assertEqual(db.execute("SELECT COUNT(*) FROM raw_documents WHERE document_type = 'error'").fetchone()[0], 1)
@@ -1297,13 +1300,13 @@ class InterruptedTurnTest(BridgeTestCase):
         plane.agent = SuccessfulAgent(self.session)
         start = len(emitted(self.stdout))
 
-        with patch.object(plane.scene_memory, "summarize", return_value=SummaryResult("failed", "task", error="write failed")):
+        with patch("agent_runtime.scene_task_runner.summarize_measured_run", side_effect=OSError("write failed")):
             self.bridge.run_scene_task({"turn_id": "memory-warning", "scene_input": "scene1_0_2_2.json"})
 
         messages = emitted(self.stdout)[start:]
         phases = [message for message in messages if message["type"] == "runtime_state"]
         self.assertEqual([message["phase"] for message in phases], ["running", "running", "running", "idle"])
-        warnings = ["Scene experience summary failed: write failed"]
+        warnings = ["Scene experience archival failed: write failed"]
         self.assertEqual(phases[-1]["runtime_warnings"], warnings)
         self.assertIsNone(phases[-1]["turn_id"])
         self.assertEqual(messages[-1]["type"], "scene_task_completed")

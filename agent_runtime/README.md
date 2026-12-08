@@ -287,19 +287,40 @@ Runtime 在提交时从本任务的已完成实验中，核验场景摘要、分
 
 每个自研实验先在受限子进程中检查有序的小规模用例：矩形、单任务、P=0/P=1、完整合法输出、
 输入不变、已过期截止时间、非退化以及独立乘积公式复算。检查同时覆盖机制开关和每个用例的所有起点。
-失败时不投入完整场景预算，返回 `diagnostic.counterexample`、`property`、`source_frames` 和可读取的
+worker 会先扫描源码中的 NumPy、SciPy optimize/linalg/sparse 和公开块循环 helper 导入声明，包含函数体内的声明，
+并在 worker 主线程预初始化这些依赖，再加载作者模块和创建合作式截止时间。不使用这些依赖的源码不承担其导入开销。
+初始化和源码加载继续消耗 profile 与场景总预算，不受 20ms 性质用例截止时间约束。
+20ms 合作式截止与已过期调用的 120ms 返回阈值都是软阈值；超过后立即记录 Job 告警，记录实际耗时和超出量，
+在剩余硬预算内继续检查。分配正确性与截止时间遵守情况分别记录在 `analysis.properties` 中；
+`correctness=passed` 不表示 `deadline_compliant=true`。结果非法、输入修改和退于 incumbent 才拒绝候选。
+`analysis.preflight_timings` 及各消融组的 `timings` 分别记录依赖导入和源码加载耗时，求解耗时另计。
+每组的合作式求解配额仍相同，Runtime 根据实测预检初始化开销预留启动时间，所有进程继续受剩余总预算的硬截止限制。
+正确性失败时停止验证，保留已完成检查，返回 `diagnostic.counterexample`、`property`、`source_frames` 和可读取的
 `diagnostic_ref`。反例是该有限有序用例集中的最小失败项，不声称是全体输入中的最小反例。
-超时还标明 `execution_stage`，区分性质检查、消融组、排队和完整预算耗尽。
+`diagnostic.phase` 区分 `dependency_initialization`、`source_loading`、`property_checks` 和 `solving`；
+性质失败的 `timing` 包含实际耗时、允许时长、合作预算及已通过检查数。异常源码位置标为 `kind=exception`，
+合作式超时告警不是异常源码行，也不作为正确性失败的反例。
+硬超时的 `execution_stage=preflight` 表示进程在初始化、源码加载或性质检查期间耗尽总预算，不能当作合作式计时失败。
+额外或动态依赖仍应尽量在模块顶层初始化，避免将其放入小预算求解调用。
 
 通过检查后自动运行三组：新增机制开启、关闭、旧局部搜索延续。三组使用相同 incumbent、seed、
 参数和相同时间配额；全部检查和子进程共用 profile 的总超时。源码参数保持原值，算法必须服从 deadline。
-三组顺序随种子轮换，实际时长单独记录。完成消息的 `analysis.ablation` 包含 `mechanism_delta`、
-`versus_continuation_delta` 和 `selected_arm`；最终保留其中最高合法结果。
+三组顺序随种子轮换，求解调用实际时长单独记录，返回后独立校验分配与评分。
+`analysis.ablation.arms` 分别记录各组正确性与 `deadline`；任一组实际突破求解配额时，
+`comparable=false`，`mechanism_delta` 与 `versus_continuation_delta` 为 null，
+原始差值只作为 `observed_mechanism_delta` 和 `observed_versus_continuation_delta` 保留。
+所有组均按配额完成时才提供等预算差值；更高分不自动构成等预算改进证据。
+最终保留最高合法结果，包含超出软配额返回的结果；`selected_arm` 标明来源。
+实验总预算、场景硬截止或用户取消会终止进程，并保留已完成检查及已独立验证的消融组。
+未完成消融始终标为不可比；场景交付已有最优合法结果，取消状态不会因此改为成功。
 数值事实不证明作者正确实现了机制开关，也不自动验证自然语言原因。
-所有分配和完整测量保存在 `analysis.evidence_ref`，它与诊断路径均相对于 run 的 `files/`。
+所有分配和完整测量保存在 `analysis.evidence_ref`，包含每个已完成小用例的输入、分配、独立评分与计时。
+普通反馈只返回 `measurement_count` 等摘要，它与诊断路径均相对于 run 的 `files/`。
 `code_ref` 是审计快照，不是文件工具可读取的相对路径。
 
 `SceneSearch` 自动等待 Job，并在同次模型请求前回灌反馈；记录每批前后分数、收益与单位时间收益。
+软截止告警立即写入 Job 事件并排队，在下一次正常模型请求前统一回灌；正在生成的请求不变，
+不会只因一条告警额外调用模型。普通进度仍保持瞬态，显式通知与终态保存在 Session Journal 中。
 四批上限、已有族停滞后的有限换族、有效上界 gap、45 秒无实验进展和搜索截止均由 Runtime 判断。
 有活动实验时等待其反馈，保留总截止时间；停止不依赖 `reflection_propose` 或额外模型收尾。
 `reflection.status=running` 在装配执行面前立即持久化。

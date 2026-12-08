@@ -88,12 +88,13 @@ class JobResult:
 
     output: JobOutput
     result_summary: dict[str, JSONValue]
+    status: Literal["completed", "cancelled"] = "completed"
 
 
 @dataclass(frozen=True)
 class JobContext:
     cancellation: CancellationToken
-    report_progress: Callable[[dict[str, JSONValue]], None]
+    report_progress: Callable[..., None]
 
 
 @dataclass(frozen=True)
@@ -211,7 +212,7 @@ class JobManager:
         try:
             output = run(JobContext(
                 cancellation=job.token,
-                report_progress=lambda progress: self._report_progress(job, progress),
+                report_progress=lambda progress, notify=False: self._report_progress(job, progress, notify=notify),
             ))
         except JobCancelled:
             with self._condition:
@@ -225,8 +226,10 @@ class JobManager:
                     self._finish_locked(job, "failed", error=error_payload)
         else:
             summary = None
+            status = "completed"
             if isinstance(output, JobResult):
                 summary = output.result_summary
+                status = output.status
                 output = output.output
             try:
                 normalized = self._normalize_output(job, output)
@@ -239,16 +242,22 @@ class JobManager:
             else:
                 with self._condition:
                     self._finish_locked(
-                        job, "completed", output=normalized, result_summary=summary,
+                        job, status, output=normalized, result_summary=summary,
                     )
 
-    def _report_progress(self, job: _Job, progress: dict[str, JSONValue]) -> None:
+    def _report_progress(self, job: _Job, progress: dict[str, JSONValue], *, notify: bool = False) -> None:
         snapshot = deepcopy(progress)
-        # Progress is transient: publishing it never acquires the manager lock
-        # or writes to the Session journal. The terminal event saves it once.
+        # Ordinary progress stays transient; explicit notifications are durable
+        # facts queued for the next normal model request.
         with job.progress_lock:
             if job.status == "running":
                 job.progress = snapshot
+        if notify:
+            with self._condition:
+                if job.status == "running":
+                    self._session.job_progress(job.job_id, job.kind, job.turn_id, snapshot)
+                    self._publish_locked(JobUpdate(job.job_id, job.turn_id, job.kind, "running",
+                                                   job.details, output=snapshot))
 
     def _normalize_output(self, job: _Job, output: JobOutput) -> JSONValue:
         normalizer = self._normalizer
@@ -328,21 +337,24 @@ class JobManager:
             return selected
 
     def drain_terminal_state(
-        self, turn_id: str
+        self, turn_id: str, *, include_progress: bool = False,
     ) -> tuple[tuple[JobUpdate, ...], bool]:
         with self._condition:
+            finished_ids = {update.job_id for update in self._updates
+                            if update.turn_id == turn_id and update.terminal}
             selected = tuple(
                 update
                 for update in self._updates
-                if update.turn_id == turn_id and update.terminal
+                if update.turn_id == turn_id and (update.terminal or (
+                    update.output is not None and (include_progress or update.job_id in finished_ids)
+                ))
             )
-            terminal_ids = {update.job_id for update in selected}
-            self._updates = [
-                update for update in self._updates
-                if update.job_id not in terminal_ids
-            ]
+            terminal_ids = {update.job_id for update in selected if update.terminal}
+            selected_ids = {id(update) for update in selected}
+            self._updates = [update for update in self._updates if id(update) not in selected_ids]
             for update in selected:
-                self._jobs.pop(update.job_id, None)
+                if update.terminal:
+                    self._jobs.pop(update.job_id, None)
             pending = any(
                 job.turn_id == turn_id
                 and job.status in {"submitted", "running"}

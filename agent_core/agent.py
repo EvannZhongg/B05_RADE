@@ -278,14 +278,22 @@ class Agent:
         append_hook_feedback(self._session, input_feedback)
         while True:
             continuation.raise_if_cancelled()
-            continuation.apply_jobs()
+            applied, _ = _apply_job_results(
+                self._session, self._execution_context, turn_id, self._now, include_progress=True,
+            )
+            if applied:
+                repetition.reset()
             context = None
             if runtime_context is not None:
                 context = runtime_context()
                 # A context refresh may wait for background work. Include its
                 # completed feedback in this request rather than one call later.
                 continuation.raise_if_cancelled()
-                continuation.apply_jobs()
+                applied, _ = _apply_job_results(
+                    self._session, self._execution_context, turn_id, self._now, include_progress=True,
+                )
+                if applied:
+                    repetition.reset()
             request = self._context.build_request(
                 tools.definitions, runtime_context=context,
             )
@@ -515,11 +523,12 @@ def _apply_job_results(
     context: ToolExecutionContext,
     turn_id: str,
     now: Callable[[], datetime],
+    *, include_progress: bool = False,
 ) -> tuple[bool, bool]:
     jobs = context.jobs
     if jobs is None:
         return False, False
-    terminal, pending = jobs.drain_terminal_state(turn_id)
+    terminal, pending = jobs.drain_terminal_state(turn_id, include_progress=include_progress)
     if not terminal:
         return False, pending
     blocks = []
@@ -542,8 +551,8 @@ def _apply_job_results(
                 else json.dumps(update.output, ensure_ascii=False)
             )
         blocks.append(
-            "[Background job result]\n"
-            f"job_id: {update.job_id}\n"
+            ("[Background job result]\n" if update.terminal else "[Background job progress]\n")
+            + f"job_id: {update.job_id}\n"
             f"kind: {update.kind}\n"
             f"status: {update.status}\n"
             f"result: {normalized}"

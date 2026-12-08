@@ -92,6 +92,99 @@ class ImmediateExecutor:
 
 
 class BackgroundJobTest(unittest.TestCase):
+    def test_next_request_can_drain_warning_while_job_remains_running(self):
+        session = Session("progress")
+        jobs = JobManager(session)
+        warned, release = threading.Event(), threading.Event()
+        context = ToolExecutionContext(workspace=Workspace(Path(__file__).parent), session=session, jobs=jobs)
+
+        def work(job):
+            job.report_progress({"warning": "soft deadline"}, notify=True)
+            warned.set()
+            self.assertTrue(release.wait(3))
+            return "result"
+
+        handle = jobs.submit("experiment", "turn", work, details={})
+        try:
+            self.assertTrue(warned.wait(2))
+            applied, pending = _apply_job_results(session, context, "turn", lambda: datetime.now(timezone.utc))
+            self.assertFalse(applied)
+            self.assertTrue(pending)
+            applied, pending = _apply_job_results(session, context, "turn", lambda: datetime.now(timezone.utc),
+                                                 include_progress=True)
+            self.assertTrue(applied and pending)
+            self.assertEqual(jobs.get(handle.job_id).status, "running")
+            self.assertEqual(len(jobs.list()), 1)
+            self.assertIn("soft deadline", str(session.items[-1].content))
+            release.set()
+            jobs.wait_for_turn("turn")
+            applied, pending = _apply_job_results(session, context, "turn", lambda: datetime.now(timezone.utc))
+            self.assertTrue(applied)
+            self.assertFalse(pending)
+            self.assertIn("result", str(session.items[-1].content))
+        finally:
+            release.set()
+            jobs.close()
+
+    def test_warning_is_queued_without_changing_inflight_request_or_waking_model(self):
+        session = Session("warning")
+        jobs = JobManager(session)
+        entered, warned, release, responded = (threading.Event() for _ in range(4))
+
+        def work(job):
+            self.assertTrue(entered.wait(2))
+            job.report_progress({"warning": {"code": "soft_deadline", "overrun_seconds": .01}}, notify=True)
+            warned.set()
+            self.assertTrue(release.wait(5))
+            return "verified result"
+
+        jobs.submit("experiment", "turn", work, details={})
+        test = self
+
+        class Provider(SequencedProvider):
+            def stream(self, request, on_text_delta, on_reasoning_delta=None):
+                original = str(request)
+                if not self.requests:
+                    entered.set()
+                    test.assertTrue(warned.wait(2))
+                    test.assertEqual(str(request), original)
+                    test.assertNotIn("soft_deadline", original)
+                    responded.set()
+                return super().stream(request, on_text_delta, on_reasoning_delta)
+
+        provider = Provider((LLMResponse(content="waiting"), LLMResponse(content="finished")))
+        context = ToolExecutionContext(workspace=Workspace(Path(__file__).parent), session=session, jobs=jobs)
+        agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, CONFIG,
+                      ToolCatalog(()).select((), context), context)
+        errors = []
+
+        def run():
+            try:
+                agent.run("start", turn_id="turn")
+            except BaseException as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        try:
+            self.assertTrue(responded.wait(2))
+            self.assertFalse(provider.second_request.wait(.15))
+            self.assertEqual(jobs.list()[0].status, "running")
+            release.set()
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+            if errors:
+                raise errors[0]
+            self.assertEqual(len(provider.requests), 2)
+            self.assertIn("soft_deadline", str(provider.requests[1]))
+            self.assertIn("verified result", str(provider.requests[1]))
+            self.assertTrue(any(event.event_type == "job_progress" for event in session.journal))
+        finally:
+            entered.set()
+            release.set()
+            thread.join(5)
+            jobs.close()
+
     def test_active_jobs_refresh_at_tail_beside_plan_without_entering_history(self):
         session = Session("dynamic-jobs")
         session.begin_turn("turn")

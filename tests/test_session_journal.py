@@ -18,6 +18,22 @@ from agent_core.llm import AuxiliaryModelCall
 
 
 class SessionJournalTest(unittest.TestCase):
+    def test_progress_warning_survives_reload_before_job_completion(self):
+        with TemporaryDirectory() as directory:
+            store = JsonlSessionStore(Path(directory) / "runs")
+            session = Session("s")
+            session.begin_turn("t")
+            session.job_submitted("j", "experiment", "t", details={})
+            session.job_started("j", "experiment", "t")
+            progress = {"warning": {"code": "cooperative_deadline_exceeded", "overrun_seconds": .2},
+                        "completed_checks": 3}
+            session.job_progress("j", "experiment", "t", progress)
+            store.append_events("s", session.journal)
+            restored = store.load("s")
+        self.assertEqual(restored.jobs["j"].progress, progress)
+        self.assertEqual(restored.jobs["j"].status, "interrupted")
+        self.assertTrue(any(event.event_type == "job_progress" for event in restored.journal))
+
     def test_compression_attempts_contribute_to_durable_session_cache_totals(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

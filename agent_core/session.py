@@ -1,5 +1,6 @@
 """Runtime session state and append-only journal semantics."""
 from dataclasses import asdict, dataclass, field
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable, Literal
 from threading import Lock
@@ -266,6 +267,10 @@ class Session:
                     self.jobs[job_id] = job
                 job.status = "running"
                 job.started_at = event.timestamp_utc
+        elif event.event_type == "job_progress":
+            job = self.jobs.get(payload.get("job_id"))
+            if job is not None:
+                job.progress = deepcopy(payload["progress"])
         elif event.event_type in {
             "job_completed", "job_failed", "job_cancelled", "job_interrupted"
         }:
@@ -361,7 +366,7 @@ class Session:
                             # process downtime as execution time.
                             "elapsed_seconds": None if job.started_at is not None else 0.0,
                             "result_summary": None,
-                            "progress": None,
+                            "progress": deepcopy(job.progress),
                         },
                     )
                 )
@@ -499,6 +504,9 @@ class Session:
             turn_id,
             {"job_id": job_id, "kind": kind, "status": "running"},
         )
+
+    def job_progress(self, job_id: str, kind: str, turn_id: str, progress: dict[str, JSONValue]) -> None:
+        self._event("job_progress", turn_id, {"job_id": job_id, "kind": kind, "progress": progress})
 
     def job_finished(
         self,

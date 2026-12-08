@@ -338,7 +338,9 @@ def test_resource_admission_is_shared_across_batches_and_independent_of_job_thre
                 entered_third.set()
         try:
             assert release.wait(5)
-            return CommandExecutionResult("solver", 0, json.dumps({"properties": {"status": "passed"}, "allocation": [0, 0], "elapsed_seconds": 0}), "")
+            return CommandExecutionResult("solver", 0, json.dumps({"properties": {"status": "passed", "elapsed_seconds": 0},
+                                                                    "allocation": [0, 0], "elapsed_seconds": 0,
+                                                                    "deadline": {"deadline_compliant": True}, "timings": {}}), "")
         finally:
             with lock:
                 active -= 1
@@ -377,7 +379,7 @@ def test_one_solver_failure_or_profile_timeout_does_not_cancel_siblings(run):
     jobs.wait_for_turn(turn_id)
     results = [runner.get(item["experiment_id"]) for item in batch["experiments"]]
     assert [result["status"] for result in results] == ["completed", "failed", "failed", "timed_out"]
-    assert results[-1]["diagnostic"]["timed_out_by"] == "property_checks"
+    assert results[-1]["diagnostic"]["timed_out_by"] == "profile"
     assert results[0]["valid"] is True and all(result["result_ref"] is None for result in results[1:])
 
 

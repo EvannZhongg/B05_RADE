@@ -102,6 +102,7 @@ def _execute_process(
     cancellation: CancellationSignal | None,
     environment: dict[str, str] | None = None,
     stdin: bytes | None = None,
+    on_poll: Callable[[], None] | None = None,
 ) -> CommandExecutionResult:
     if cancellation is not None and cancellation.cancelled:
         raise CommandCancelled
@@ -168,6 +169,8 @@ def _execute_process(
         )
         try:
             while process.poll() is None:
+                if on_poll is not None:
+                    on_poll()
                 if cancellation is not None and cancellation.cancelled:
                     raise CommandCancelled
                 remaining = deadline - time.monotonic()

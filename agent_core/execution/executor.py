@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from typing import Protocol
+from collections.abc import Callable
 
 from . import process as command_process
 from .process import (
@@ -19,6 +20,7 @@ class CommandExecutor(Protocol):
         cancellation: CancellationSignal | None = None,
         *,
         stdin: bytes | None = None,
+        on_poll: Callable[[], None] | None = None,
     ) -> CommandExecutionResult:
         raise NotImplementedError
 
@@ -43,6 +45,7 @@ class HostCommandExecutor:
         cancellation: CancellationSignal | None = None,
         *,
         stdin: bytes | None = None,
+        on_poll: Callable[[], None] | None = None,
     ) -> CommandExecutionResult:
         environment = None
         if os.name == "nt":
@@ -62,4 +65,5 @@ class HostCommandExecutor:
             cancellation=cancellation,
             environment=environment,
             stdin=stdin,
+            on_poll=on_poll,
         )

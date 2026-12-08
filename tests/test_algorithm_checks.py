@@ -3,6 +3,7 @@ from itertools import product
 import random
 import builtins
 from time import monotonic
+from threading import Event
 
 import pytest
 
@@ -73,13 +74,50 @@ def test_contract_suite_accepts_identity_and_returns_small_reproducer_for_shape_
     assert "shape" in str(failure.value)
 
 
-@pytest.mark.parametrize("kind", ["mutate", "regress", "expired"])
-def test_contract_suite_rejects_mutation_regression_and_expired_work(kind):
+@pytest.mark.parametrize("kind", ["mutate", "regress"])
+def test_contract_suite_rejects_mutation_and_regression(kind):
     def broken(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):
         if kind == "mutate":
             parameters["changed"] = True
-        if kind == "expired" and len(scene.v) > 1:
-            return [(j + 1) % len(scene.v) for j in incumbent]
         return [0] * len(scene.P) if kind == "regress" else incumbent.copy()
     with pytest.raises(ContractViolation):
         check_algorithm(broken, {}, 0)
+
+
+def test_legal_improvement_after_expired_deadline_is_a_timing_violation_only():
+    def improve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):
+        return [1] if scene.P == ((0, 1),) else incumbent.copy()
+
+    properties = check_algorithm(improve, {}, 0)
+    assert properties["correctness"] == "passed" and properties["checks"] == 88
+    assert properties["deadline_compliant"] is False
+    assert any(item["code"] == "expired_deadline_must_preserve_incumbent"
+               for item in properties["deadline_violations"])
+
+
+def test_slow_probe_reports_before_return_and_keeps_checks_when_later_output_is_invalid():
+    warning = Event()
+    calls = 0
+    updates = []
+
+    def slow_then_invalid(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            assert warning.wait(1), "soft warning must arrive while the solver is still running"
+        return [] if calls == 3 else incumbent.copy()
+
+    def report(update):
+        updates.append(update)
+        if "warning" in update:
+            warning.set()
+
+    with pytest.raises(ContractViolation) as failure:
+        check_algorithm(slow_then_invalid, {}, 0, report=report)
+    assert failure.value.properties["checks"] == 2
+    assert len(failure.value.properties["measurements"]) == 2
+    assert failure.value.properties["measurements"][1]["deadline"]["deadline_compliant"] is False
+    assert failure.value.properties["correctness"] == "failed"
+    assert failure.value.properties["deadline_compliant"] is False
+    assert failure.value.properties["deadline_violations"][0]["overrun_seconds"] > 0
+    assert any("properties" in update and update["properties"]["checks"] == 2 for update in updates)

@@ -61,7 +61,7 @@ def scene_run(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("case, value", [
     ("best", 17), ("foreign", 17), ("corrupt", 17),
-    ("cancel", None), ("export_failure", None), ("selection_deadline", 17),
+    ("cancel", 17), ("keyboard_cancel", 17), ("export_failure", None), ("selection_deadline", 17),
 ])
 def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, value):
     run = scene_run
@@ -95,6 +95,8 @@ def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, va
             run.clock.now += 5
         if case == "cancel":
             assert run.runner.cancel("request")
+        if case == "keyboard_cancel":
+            raise KeyboardInterrupt
         turn_control.raise_if_cancelled()
         return AgentRunResult("done")
 
@@ -122,7 +124,7 @@ def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, va
         monkeypatch.setattr("agent_runtime.scene_task_runner.atomic_write_bytes", fail_export)
     outcome = run.run()
     task = outcome.task
-    assert task["status"] == {"cancel": "cancelled", "export_failure": "failed"}.get(case, "timed_out")
+    assert task["status"] == {"cancel": "cancelled", "keyboard_cancel": "cancelled", "export_failure": "failed"}.get(case, "timed_out")
     assert run.session.journal[-1].payload == task
     assert run.jobs.get(pending_ids[0]).status == "cancelled"
     assert not run.jobs.list()
@@ -135,7 +137,10 @@ def test_deadline_result_selection_and_delivery(scene_run, monkeypatch, case, va
     if value is not None:
         assert task["expected_value"] == value
         assert task["baseline_expected_value"] == 10
-        assert task["error"]["type"] == "TimeoutError"
+        if case in {"cancel", "keyboard_cancel"}:
+            assert task["error"] is None
+        else:
+            assert task["error"]["type"] == "TimeoutError"
         assert Path(task["output_path"]) == output
         assert json.loads(output.read_text(encoding="utf-8")) == {"results": [2, 1] if value == 17 else [1, 1]}
         assert task["experiment_id"] != candidate_ids[0]  # The earlier fast result already attained 17.
@@ -364,8 +369,6 @@ def test_stop_during_assembly_preserves_cancellation_and_timeout(scene_run, stop
     ).task
     output = run.root / "output/rethink/scene1_0_2_2.json"
     assert task["status"] == ("cancelled" if stop == "cancel" else "timed_out")
-    assert output.exists() is (stop == "deadline")
-    if stop == "deadline":
-        assert task["expected_value"] == task["baseline_expected_value"] == 10
-    else:
-        assert "output_path" not in task
+    assert output.exists()
+    assert task["expected_value"] == task["baseline_expected_value"] == 10
+    assert task["output_path"] == str(output)

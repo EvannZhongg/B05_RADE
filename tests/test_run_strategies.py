@@ -169,6 +169,8 @@ def test_authored_experiment_uses_verified_best_incumbent_and_paired_controls(ru
     assert set(ablation["arms"]) == {"enabled", "disabled", "continuation"}
     assert all("allocation" not in arm for arm in ablation["arms"].values())
     evidence = json.loads(files.resolve_path(record["analysis"]["evidence_ref"]).read_text())
+    assert len(evidence["properties"]["measurements"]) == record["analysis"]["properties"]["measurement_count"] == 88
+    assert "measurements" not in record["analysis"]["properties"]
     assert evidence["incumbent"] == [1, 0]
     assert all(arm["allocation"] == [1, 0] for arm in evidence["ablation"]["arms"].values())
 
@@ -182,11 +184,153 @@ def test_shape_error_returns_reproducible_counterexample_and_authored_line(run):
                               registration=registration())["experiment_id"]
     jobs.wait_for_turn(turn_id)
     diagnostic = runner.get(candidate)["diagnostic"]
-    assert diagnostic["code"] == "contract_failed" and diagnostic["phase"] == "check"
+    assert diagnostic["code"] == "contract_failed" and diagnostic["phase"] == "property_checks"
     assert diagnostic["counterexample"]["P"] == [[0]]
     assert diagnostic["source_frames"][-1]["line"] == 2
     assert "scene.P.shape" in diagnostic["source_frames"][-1]["source"]
     assert files.resolve_path(diagnostic["diagnostic_ref"]).is_file()
+
+
+def test_cold_in_solve_scipy_import_is_initialized_outside_probe_deadlines(run):
+    runner, scene, _, turn_id, jobs, files = run
+    files.resolve_path("solver.py").write_text(
+        "from time import monotonic\n"
+        "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
+        "    if monotonic() >= deadline: return incumbent.copy()\n"
+        "    if mechanism_enabled:\n"
+        "        from scipy.optimize import linear_sum_assignment\n"
+        "        from rade_tasks.algorithms.implementations.block_cycle import improve_blocks\n"
+        "        return improve_blocks(scene, incumbent, seed=seed, deadline=deadline, rounds=2)\n"
+        "    return incumbent.copy()\n", encoding="utf-8")
+    trial = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 60,
+                          registration=registration(profiles={"default": {
+                              "parameters": {"task": 0}, "seed": 42, "timeout_seconds": 30}}))["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    result = runner.get(trial)
+    assert result["status"] == "completed", result["diagnostic"]
+    assert result["analysis"]["properties"]["checks"] == 88
+    assert result["analysis"]["properties"]["maximum_probe_seconds"] < .12
+    timing = result["analysis"]["preflight_timings"]
+    assert timing["dependency_initialization_seconds"] > 0
+    assert "scipy.optimize" in timing["dependency_imports_seconds"]
+    assert timing["source_loading_seconds"] >= 0
+    assert all("timings" in arm for arm in result["analysis"]["ablation"]["arms"].values())
+
+
+def test_real_probe_overrun_warns_while_running_then_completes_validation(run):
+    runner, scene, session, turn_id, jobs, files = run
+    files.resolve_path("solver.py").write_text(
+        "from time import monotonic, sleep\n"
+        "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
+        "    if monotonic() >= deadline: return incumbent.copy()\n"
+        "    if scene.P == ((0,),): sleep(.18)\n"
+        "    return incumbent.copy()\n", encoding="utf-8")
+    trial = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30,
+                          registration=registration())["experiment_id"]
+    until = monotonic() + 5
+    while monotonic() < until:
+        if any(event.event_type == "job_progress" for event in session.journal):
+            break
+        sleep(.01)
+    assert jobs.get(trial).status == "running"
+    jobs.wait_for_turn(turn_id)
+    result = runner.get(trial)
+    assert result["status"] == "completed" and result["valid"]
+    properties = result["analysis"]["properties"]
+    assert properties["checks"] == 88 and properties["correctness"] == "passed"
+    assert properties["deadline_compliant"] is False
+    assert properties["deadline_violations"][0]["overrun_seconds"] > 0
+    assert result["analysis"]["ablation"]["comparable"] is True
+
+
+def test_preflight_hard_stop_preserves_completed_probe_measurements(run):
+    runner, scene, _, turn_id, jobs, files = run
+    files.resolve_path("solver.py").write_text(
+        "from time import sleep\ncalls = 0\n"
+        "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
+        "    global calls\n"
+        "    calls += 1\n"
+        "    if calls == 2: sleep(.04)\n"
+        "    if calls == 3: sleep(60)\n"
+        "    return incumbent.copy()\n", encoding="utf-8")
+    trial = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30,
+                          registration=registration(profiles={"default": {
+                              "parameters": {"task": 0}, "seed": 0, "timeout_seconds": 2}}))["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    result = runner.get(trial)
+    assert result["status"] == "timed_out" and not result["valid"]
+    properties = result["analysis"]["properties"]
+    assert properties["checks"] == properties["measurement_count"] == 2
+    assert properties["deadline_compliant"] is False
+    evidence = json.loads(files.resolve_path(result["analysis"]["evidence_ref"]).read_text())
+    assert len(evidence["properties"]["measurements"]) == 2
+
+
+def test_authored_source_initialization_exception_has_its_own_stage(run):
+    runner, scene, _, turn_id, jobs, files = run
+    files.resolve_path("solver.py").write_text("raise RuntimeError('source initialization failed')\n", encoding="utf-8")
+    trial = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30,
+                          registration=registration())["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    diagnostic = runner.get(trial)["diagnostic"]
+    assert diagnostic["phase"] == "source_loading"
+    assert diagnostic["code"] == "solver_failed"
+    assert diagnostic["source_frames"][-1]["line"] == 1
+    assert diagnostic["source_frames"][-1]["kind"] == "exception"
+
+
+def test_over_quota_arm_is_deliverable_but_cannot_establish_equal_budget_gain(run):
+    runner, scene, _, turn_id, jobs, files = run
+    files.resolve_path("solver.py").write_text(
+        "from time import monotonic, sleep\n"
+        "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
+        "    if scene.P != ((.8,.7),(1,0)) or monotonic() >= deadline: return incumbent.copy()\n"
+        "    if mechanism_enabled:\n"
+        "        sleep(max(0, deadline-monotonic()) + .1)\n"
+        "        return [1,0]\n"
+        "    return incumbent.copy()\n", encoding="utf-8")
+    trial = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30,
+                          registration=registration())["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    result = runner.get(trial)
+    assert result["status"] == "completed" and result["valid"]
+    ablation = result["analysis"]["ablation"]
+    assert ablation["comparable"] is False
+    assert ablation["mechanism_delta"] is None and ablation["versus_continuation_delta"] is None
+    assert ablation["observed_mechanism_delta"] == 7
+    assert ablation["arms"]["enabled"]["correctness"] == "passed"
+    assert ablation["arms"]["enabled"]["deadline"]["overrun_seconds"] >= .09
+    assert result["metrics"]["expected_value"] == 17
+
+
+@pytest.mark.parametrize("stop", ["timeout", "cancel"])
+def test_hard_stop_retains_completed_verified_arm(run, stop):
+    runner, scene, _, turn_id, jobs, files = run
+    marker = files.resolve_path("second-arm")
+    files.resolve_path("solver.py").write_text(
+        "from pathlib import Path\nfrom time import sleep\n"
+        "def solve(scene, parameters, *, seed, incumbent, deadline, mechanism_enabled):\n"
+        "    if scene.P != ((.8,.7),(1,0)): return incumbent.copy()\n"
+        "    if mechanism_enabled: return [1,0]\n"
+        f"    Path({str(marker)!r}).touch()\n"
+        "    sleep(60)\n", encoding="utf-8")
+    trial = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30,
+                          registration=registration(profiles={"default": {
+                              "parameters": {"task": 0}, "seed": 0, "timeout_seconds": 4}}))["experiment_id"]
+    if stop == "cancel":
+        until = monotonic() + 5
+        while not marker.exists() and monotonic() < until:
+            sleep(.01)
+        assert marker.exists()
+        jobs.cancel(trial)
+    jobs.wait_for_turn(turn_id)
+    result = runner.get(trial)
+    assert result["status"] == ("cancelled" if stop == "cancel" else "timed_out")
+    assert result["valid"] is True and result["metrics"]["expected_value"] == 17
+    assert list(runner.allocations(scene, [trial])) == [(trial, [1, 0])]
+    assert result["analysis"]["properties"]["checks"] == 88
+    assert result["analysis"]["ablation"]["comparable"] is False
+    assert set(result["analysis"]["ablation"]["arms"]) == {"enabled"}
 
 
 def test_other_run_executes_exact_shared_version_after_current_registration_changes(run, tmp_path):

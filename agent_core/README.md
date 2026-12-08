@@ -160,6 +160,10 @@ Core 只定义扩展机制，不决定扩展从哪个目录加载：
 
 相关模块为 `jobs.py`。
 
+普通 `report_progress` 是瞬态快照，终态一并保存；`notify=True` 立即写入 `job_progress` Journal 事件，
+保持 Job 运行并排队通知。Agent 只在下一次正常模型请求前回灌这些进度；通知本身不触发模型请求，
+也不改变正在生成的请求。JobResult 可携带取消终态和已完成结果，供 Runtime 保留合法产物。
+
 ## Workspace Instructions
 
 `runtime_instructions.py` 只定义 instruction 条目、合并结果和 fingerprint 数据结构。具体读取哪些文件、来源优先级以及何时触发 Runtime 重建，由 `agent_runtime` 决定。

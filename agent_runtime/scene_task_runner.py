@@ -304,12 +304,15 @@ class SceneTaskRunner:
                     usage = reflection.usage
                     task["reflection"].update(status="completed", stop_reason=search.progress()["stop_reason"])
                     execution_control.raise_if_cancelled()
-            except (KeyboardInterrupt, AgentCancelled):
-                if control.cancelled or (not budget_exhausted and policy_stop is None and not (
+            except (KeyboardInterrupt, AgentCancelled) as error:
+                if isinstance(error, KeyboardInterrupt):
+                    control.cancel()
+                if not control.cancelled and (not budget_exhausted and policy_stop is None and not (
                     reflection_deadline is not None and monotonic() >= reflection_deadline
                 )):
                     raise
-                task["reflection"].update(status="stopped", stop_reason=policy_stop or "search_budget_reserved_for_delivery")
+                task["reflection"].update(status="stopped", stop_reason="user_cancelled" if control.cancelled
+                                          else policy_stop or "search_budget_reserved_for_delivery")
             except TimeoutError as error:
                 startup_failed = assembling
                 if reflection_started and not deadline_reached():
@@ -332,7 +335,8 @@ class SceneTaskRunner:
                 task["search"] = search.progress()
             if jobs is not None:
                 jobs.cancel_and_discard(task_id)
-            control.raise_if_cancelled()
+            if control.cancelled:
+                task.update(status="cancelled", error=None)
             result = None
             result_error = None
             if scene is not None and experiments is not None:
@@ -348,24 +352,23 @@ class SceneTaskRunner:
                 try:
                     result = select_result(scene.state.snapshot, experiments.allocations(scene, candidate_ids))
                 except ValueError as error:
-                    if timeout_error is None and not deadline_reached():
+                    if timeout_error is None and not deadline_reached() and not control.cancelled:
                         raise
                     result_error = asdict(runtime_error_info(error))
             if deadline_reached():
                 timeout_error = TimeoutError(f"Scene task exceeded {config.budget_seconds} seconds")
-            if timeout_error is not None:
+            if timeout_error is not None and not control.cancelled:
                 task.update(status="timed_out", error=asdict(runtime_error_info(timeout_error)))
                 if result_error is not None:
                     task["error"]["details"] = {"result_error": result_error}
             if result is not None:
                 output_path = output_directory / mode / filename
                 data = result.to_json()
-                # Commit is the point after which user cancellation can no longer win.
+                # Stop accepting control input while committing the retained result.
                 control.finish()
-                control.raise_if_cancelled()
                 atomic_write_bytes(output_path, data)
                 task.update(
-                    status="timed_out" if timeout_error is not None else "completed",
+                    status="cancelled" if control.cancelled else "timed_out" if timeout_error is not None else "completed",
                     output_path=str(output_path), expected_value=result.expected_value,
                     experiment_id=result.experiment_id,
                 )

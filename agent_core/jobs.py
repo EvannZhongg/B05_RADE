@@ -212,7 +212,9 @@ class JobManager:
         try:
             output = run(JobContext(
                 cancellation=job.token,
-                report_progress=lambda progress, notify=False: self._report_progress(job, progress, notify=notify),
+                report_progress=lambda progress, notify=False, notification=None: self._report_progress(
+                    job, progress, notify=notify, notification=notification,
+                ),
             ))
         except JobCancelled:
             with self._condition:
@@ -245,7 +247,8 @@ class JobManager:
                         job, status, output=normalized, result_summary=summary,
                     )
 
-    def _report_progress(self, job: _Job, progress: dict[str, JSONValue], *, notify: bool = False) -> None:
+    def _report_progress(self, job: _Job, progress: dict[str, JSONValue], *, notify: bool = False,
+                         notification: JSONValue = None) -> None:
         snapshot = deepcopy(progress)
         # Ordinary progress stays transient; explicit notifications are durable
         # facts queued for the next normal model request.
@@ -253,13 +256,22 @@ class JobManager:
             if job.status == "running":
                 job.progress = snapshot
         if notify:
+            output = self._normalize_output(
+                job, snapshot if notification is None else deepcopy(notification),
+                result_id=f"{job.job_id}_progress_{uuid4().hex[:12]}",
+            )
             with self._condition:
                 if job.status == "running":
                     self._session.job_progress(job.job_id, job.kind, job.turn_id, snapshot)
+                    # Notifications project cumulative progress; only the latest
+                    # snapshot is needed at the next model request.
+                    self._updates = [update for update in self._updates if not (
+                        update.job_id == job.job_id and not update.terminal and update.output is not None
+                    )]
                     self._publish_locked(JobUpdate(job.job_id, job.turn_id, job.kind, "running",
-                                                   job.details, output=snapshot))
+                                                   job.details, output=output))
 
-    def _normalize_output(self, job: _Job, output: JobOutput) -> JSONValue:
+    def _normalize_output(self, job: _Job, output: JobOutput, *, result_id: str | None = None) -> JSONValue:
         normalizer = self._normalizer
         if normalizer is None:
             if isinstance(output, ToolOutput):
@@ -269,7 +281,7 @@ class JobManager:
                 return output.output
             return output
         result = ToolResult(
-            tool_call_id=job.job_id,
+            tool_call_id=result_id or job.job_id,
             name=job.kind,
             output=output.output if isinstance(output, ToolOutput) else output,
             artifact_writer=(
@@ -349,7 +361,6 @@ class JobManager:
                     update.output is not None and (include_progress or update.job_id in finished_ids)
                 ))
             )
-            terminal_ids = {update.job_id for update in selected if update.terminal}
             selected_ids = {id(update) for update in selected}
             self._updates = [update for update in self._updates if id(update) not in selected_ids]
             for update in selected:

@@ -120,7 +120,7 @@ def check_algorithm(solve, parameters, seed, *, report=lambda progress: None):
                         if expired and result != list(allocation):
                             timing["deadline_compliant"] = False
                             violation = {"code": "expired_deadline_must_preserve_incumbent",
-                                         "case": case, **timing}
+                                         "phase": "property_checks", "case": case, **timing}
                             violations.append(violation)
                             report({"warning": violation})
                     except Exception as error:

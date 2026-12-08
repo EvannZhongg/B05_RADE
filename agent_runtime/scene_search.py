@@ -11,7 +11,6 @@ class SceneSearch:
     # A 0.01 percentage-point gain in Ptotal contributes 0.0004 preliminary effect points at lambda=1.
     MIN_GAIN_FRACTION = 0.0001
     MAX_BATCHES = 4
-    MAX_IDLE_SECONDS = 45.0
 
     def __init__(self, experiments: ExperimentRunner, session: Session, task_id: str,
                  deadline: float, total_value: float, *, upper_bound: dict | None = None) -> None:
@@ -23,8 +22,6 @@ class SceneSearch:
         self.batches: list[tuple[list[str], float]] = []
         self.family_switch_used = False
         self.upper_bound = upper_bound
-        self._idle_since = monotonic()
-        self._observed = ()
 
     def progress(self) -> dict:
         records = [self.experiments.get(job.job_id) for job in self.session.jobs.values()
@@ -33,11 +30,6 @@ class SceneSearch:
         best = max(valid, key=lambda record: record["metrics"]["expected_value"], default=None)
         pending = sum(record["status"] in {"submitted", "running"} for record in records)
         remaining = max(0.0, self.deadline - monotonic())
-        observed = tuple((record["experiment_id"], record["status"]) for record in records)
-        if observed != self._observed or pending:
-            self._observed = observed
-            self._idle_since = monotonic()
-        idle = monotonic() - self._idle_since
         last_gain = None
         repeated_family = False
         by_id = {record["experiment_id"]: record for record in records}
@@ -65,15 +57,13 @@ class SceneSearch:
         reason = ("search_budget_reserved_for_delivery" if remaining <= 0 else
                   "certified_gap_below_threshold" if gap is not None and gap <= self.MIN_GAIN_FRACTION * max(1.0, self.total_value) else
                   "batch_limit_reached" if len(self.batches) >= self.MAX_BATCHES else
-                  "marginal_gain_below_threshold" if stalled and self.family_switch_used else
-                  "no_experiment_progress" if idle >= self.MAX_IDLE_SECONDS else None)
+                  "marginal_gain_below_threshold" if stalled and self.family_switch_used else None)
         switch_required = stalled and not self.family_switch_used and reason is None
         return {"remaining_search_seconds": remaining, "pending_experiments": pending,
                 "available_slots": max(0, MAX_ACTIVE_EXPERIMENTS - pending),
                 "best_experiment_id": best["experiment_id"] if best else None,
                 "best_expected_value": best["metrics"]["expected_value"] if best else None,
                 "upper_bound": self.upper_bound, "certified_absolute_gap": gap,
-                "idle_seconds": idle,
                 "comparisons": comparisons,
                 "last_batch_gain": last_gain, "minimum_gain": self.MIN_GAIN_FRACTION * self.total_value,
                 "last_batch_repeated_family": repeated_family,

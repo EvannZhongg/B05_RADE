@@ -294,6 +294,37 @@ def test_search_window_uses_remaining_budget_and_preserves_short_scene_deadline(
     assert outcome.task["reflection"]["status"] == "completed"
 
 
+def test_long_first_reasoning_and_algorithm_preparation_stop_only_at_search_deadline(scene_run, monkeypatch):
+    run = scene_run
+    monkeypatch.setattr("agent_runtime.scene_search.monotonic", lambda: run.clock.now)
+    (run.root / "agent_config.json").write_text(json.dumps({"scene_task": {
+        "budget_seconds": 600, "baseline_strategy_id": "marginal_greedy",
+    }}))
+
+    def reflect(_prompt, *, tools, runtime_context, turn_control, turn_id, **kwargs):
+        # A slow first request and subsequent code preparation are both useful
+        # work even though no authored experiment has been submitted yet.
+        run.clock.now += 90
+        turn_control.raise_if_cancelled()
+        assert json.loads(runtime_context().split("\n", 1)[1])["stop_reason"] is None
+        run.clock.now += 60
+        turn_control.raise_if_cancelled()
+        submission = tools.search.submit([{"strategy_id": "global_marginal_greedy"}], tools.scene,
+                                         registrations=None, baseline_experiment_id=tools.baseline_experiment_id)
+        assert "experiment_id" in submission["experiments"][0]
+        run.jobs.wait_for_turn(turn_id)
+        run.clock.now = tools.search.deadline + .01
+        turn_control.raise_if_cancelled()
+        pytest.fail("the existing search deadline must still cancel the model")
+
+    run.plane.agent.run.side_effect = reflect
+    outcome = run.run()
+    assert outcome.task["status"] == "completed"
+    assert outcome.task["reflection"]["status"] == "stopped"
+    assert outcome.task["reflection"]["stop_reason"] == "search_budget_reserved_for_delivery"
+    assert Path(outcome.task["output_path"]).exists()
+
+
 def test_model_archive_cannot_delay_delivery_or_next_scene(scene_run):
     run = scene_run
     run.plane.agent.run.return_value = AgentRunResult("done")

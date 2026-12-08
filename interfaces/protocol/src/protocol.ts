@@ -135,7 +135,6 @@ export type SceneSearchProgress = {
   best_expected_value: number | null;
   upper_bound: { kind: string; value: number; certificate_ref?: string } | null;
   certified_absolute_gap: number | null;
-  idle_seconds: number;
   comparisons: {
     experiment_ids: string[]; before: number; after: number; gain: number;
     elapsed_seconds: number; gain_per_second: number | null;

@@ -1,6 +1,7 @@
 import json
 import threading
 import unittest
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -20,6 +21,7 @@ from agent_core import (
     ToolCatalog,
     ToolConfig,
     ToolExecutionContext,
+    ToolResultNormalizer,
     TurnControl,
     Workspace,
     PlanManager,
@@ -92,6 +94,64 @@ class ImmediateExecutor:
 
 
 class BackgroundJobTest(unittest.TestCase):
+    def test_progress_keeps_all_journal_events_and_only_latest_model_notification(self):
+        session = Session("coalesced")
+        jobs = JobManager(session)
+        ready, release = threading.Event(), threading.Event()
+
+        def work(job):
+            for count in range(1, 23):
+                job.report_progress({"raw_warning": "x" * 10000, "count": count}, notify=True,
+                                    notification={"warning_count": count, "evidence_ref": "evidence.json"})
+            ready.set()
+            self.assertTrue(release.wait(3))
+            return "finished"
+
+        jobs.submit("experiment", "turn", work, details={})
+        try:
+            self.assertTrue(ready.wait(2))
+            updates, pending = jobs.drain_terminal_state("turn", include_progress=True)
+            self.assertTrue(pending)
+            self.assertEqual(len(updates), 1)
+            self.assertEqual(updates[0].output["warning_count"], 22)
+            self.assertLess(len(json.dumps(updates[0].output)), 100)
+            self.assertEqual(sum(event.event_type == "job_progress" for event in session.journal), 22)
+            self.assertEqual(len(session.journal[-1].payload["progress"]["raw_warning"]), 10000)
+        finally:
+            release.set()
+            jobs.close()
+
+    def test_large_progress_uses_output_budget_and_artifact_is_not_overwritten_by_terminal(self):
+        with TemporaryDirectory() as directory:
+            session = Session("spooled")
+            jobs = JobManager(session)
+            jobs.set_result_normalizer(ToolResultNormalizer(Workspace(Path(directory)), max_chars=1200))
+            ready, release = threading.Event(), threading.Event()
+
+            def work(job):
+                job.report_progress({"warning": "raw"}, notify=True, notification={"details": "x" * 40000})
+                ready.set()
+                self.assertTrue(release.wait(3))
+                return "y" * 40000
+
+            jobs.submit("experiment", "turn", work, details={})
+            try:
+                self.assertTrue(ready.wait(2))
+                updates, _ = jobs.drain_terminal_state("turn", include_progress=True)
+                notification = updates[0].output
+                self.assertLess(len(notification), 2000)
+                progress_path = Path(directory) / json.loads(notification)["artifact_path"]
+                original = progress_path.read_text(encoding="utf-8")
+                release.set()
+                jobs.wait_for_turn("turn")
+                terminal, _ = jobs.drain_terminal_state("turn")
+                terminal_path = Path(directory) / json.loads(terminal[0].output)["artifact_path"]
+                self.assertNotEqual(progress_path, terminal_path)
+                self.assertEqual(progress_path.read_text(encoding="utf-8"), original)
+            finally:
+                release.set()
+                jobs.close()
+
     def test_next_request_can_drain_warning_while_job_remains_running(self):
         session = Session("progress")
         jobs = JobManager(session)

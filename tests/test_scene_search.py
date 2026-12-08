@@ -112,12 +112,18 @@ def test_submission_rechecks_time_and_slots_without_registration_side_effects(mo
     policy.experiments.submit_batch.assert_not_called()
 
 
-def test_idle_bound_counts_pending_work_as_activity_and_stops_without_reflection(monkeypatch):
+def test_long_reasoning_and_preparation_use_search_budget_without_idle_cutoff(monkeypatch):
     policy, records, clock = search(monkeypatch)
     policy.deadline = 1000
     policy.progress()
-    clock.now += 46
-    assert policy.progress()["stop_reason"] == "no_experiment_progress"
+    clock.now += 180
+    assert policy.progress()["stop_reason"] is None
+    submission = submit(policy, "new_algorithm")
+    finish(records, submission, 91)
+    clock.now += 180
+    assert policy.progress()["stop_reason"] is None
+    clock.now = 1000
+    assert policy.progress()["stop_reason"] == "search_budget_reserved_for_delivery"
 
     policy, records, clock = search(monkeypatch)
     policy.deadline = 1000

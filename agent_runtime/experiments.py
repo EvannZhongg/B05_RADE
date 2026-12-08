@@ -32,22 +32,12 @@ from rade_tasks.scene import SceneSnapshot
 
 from .scene_input import SceneInput
 from .strategies import RunStrategies
+from .experiment_feedback import progress_notification, result_notification, summarize_analysis
 
 
 # Shared by all runs in this Bridge process; separate from the Job thread pool.
 MAX_ACTIVE_EXPERIMENTS = 2
 EXPERIMENT_SLOTS = BoundedSemaphore(MAX_ACTIVE_EXPERIMENTS)
-
-
-def _analysis(evidence: dict) -> dict:
-    analysis = deepcopy(evidence)
-    analysis.pop("incumbent", None)
-    measurements = analysis.get("properties", {}).pop("measurements", None)
-    if measurements is not None:
-        analysis["properties"]["measurement_count"] = len(measurements)
-    for arm in analysis.get("ablation", {}).get("arms", {}).values():
-        arm.pop("allocation", None)
-    return analysis
 
 
 def _capture_runtime_code() -> dict[str, bytes]:
@@ -335,6 +325,8 @@ class ExperimentRunner:
         started_at = monotonic()
         execution_config = {"queue_wait_seconds": started_at - float(provenance["submitted_monotonic"])}
         evidence = {}
+        evidence_ref = str(Path(result_ref).with_name("evidence.json")).replace("\\", "/")
+        evidence_path = self._files.resolve_path(evidence_ref)
         with TemporaryDirectory(prefix="RADE-experiment-") as directory:
             root = Path(directory)
             for name, data in code.items():
@@ -356,6 +348,7 @@ class ExperimentRunner:
                             max(65536, len(scene.P) * 32),
                             scene_deadline=float(provenance["deadline_monotonic"]),
                             evidence=evidence,
+                            evidence_ref=evidence_ref, evidence_path=evidence_path,
                         ),
                         incumbent=incumbent, deadline=deadline, evidence=evidence,
                     )
@@ -380,10 +373,8 @@ class ExperimentRunner:
             "execution": execution_config,
         }
         if result.evidence:
-            evidence_ref = str(Path(result_ref).with_name("evidence.json")).replace("\\", "/")
-            atomic_write_bytes(self._files.resolve_path(evidence_ref),
-                               json.dumps(result.evidence, allow_nan=False).encode())
-            summary["analysis"] = {**_analysis(result.evidence), "evidence_ref": evidence_ref}
+            atomic_write_bytes(evidence_path, json.dumps(result.evidence, allow_nan=False).encode())
+            summary["analysis"] = {**summarize_analysis(result.evidence), "evidence_ref": evidence_ref}
         if result.allocation is not None:
             data = json.dumps({"allocation": result.allocation}, allow_nan=False).encode("utf-8")
             atomic_write_bytes(self._files.resolve_path(result_ref), data)
@@ -393,8 +384,8 @@ class ExperimentRunner:
             summary["valid"] = False
         if result.diagnostic is not None:
             diagnostic = dict(result.diagnostic)
-            if result.status == "timed_out" and diagnostic.get("timed_out_by") in {"preflight", "ablation_arm"}:
-                diagnostic["stage_timeout_seconds"] = diagnostic["profile_timeout_seconds"]
+            if result.status == "timed_out":
+                diagnostic["stage_timeout_seconds"] = execution_config.get("effective_timeout_seconds", 0.0)
                 diagnostic["profile_timeout_seconds"] = profile.timeout_seconds
             if result.status == "timed_out" and diagnostic.get("timed_out_by") not in {"preflight", "ablation_arm"}:
                 diagnostic["timed_out_by"] = (
@@ -413,7 +404,7 @@ class ExperimentRunner:
         if baseline is not None:
             summary["comparison"] = compare_experiment(result.metrics, result.task_metrics, baseline)
         return JobResult(
-            output={
+            output=result_notification({
                 "strategy_id": strategy.strategy_id,
                 "version": strategy.version,
                 "entrypoint": strategy.entrypoint,
@@ -426,7 +417,7 @@ class ExperimentRunner:
                 "total_elapsed_seconds": monotonic() - float(provenance["submitted_monotonic"]),
                 "valid": None, "metrics": None, "diagnostic": None, "result_ref": None,
                 **{key: value for key, value in summary.items() if key not in {"task_metrics", "allocation_digest"}},
-            },
+            }),
             result_summary=summary,
             status="cancelled" if job.cancellation.cancelled else "completed",
         )
@@ -545,6 +536,7 @@ def _run_process(
     request: bytes, deadline: float, code_root: Path, execution_config: dict, output_limit: int,
     *, scene_deadline: float,
     evidence: dict,
+    evidence_ref: str, evidence_path: Path,
 ) -> str:
     now = monotonic()
     budget_remaining = scene_deadline - now
@@ -573,16 +565,22 @@ def _run_process(
                 update = json.loads(line)
                 if "properties" in update:
                     evidence["properties"] = update["properties"]
+                if "deadline_violation" in update:
+                    evidence.setdefault("deadline_violations", []).append(update["deadline_violation"])
                 if "warning" in update:
                     evidence.setdefault("warnings", []).append(update["warning"])
                     if update["warning"].get("phase") == "property_checks":
                         properties = evidence.setdefault("properties", {})
                         properties["deadline_compliant"] = False
                         properties.setdefault("deadline_violations", []).append(update["warning"])
+                    atomic_write_bytes(evidence_path, json.dumps(evidence, allow_nan=False).encode())
                 job.report_progress({"phase": "executing", "execution": execution_config,
-                                     "evidence": _analysis(evidence),
+                                     "evidence_ref": evidence_ref,
+                                     "evidence": summarize_analysis(evidence),
                                      **({"warning": update["warning"]} if "warning" in update else {})},
-                                    notify="warning" in update)
+                                    notify="warning" in update,
+                                    notification=progress_notification(evidence, evidence_ref, payload["mode"])
+                                    if "warning" in update else None)
     try:
         # Load the captured worker and algorithms ahead of the installed package.
         command = (command[0], "-P", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); "

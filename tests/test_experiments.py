@@ -312,6 +312,7 @@ def test_solver_uses_remaining_budget_when_its_job_starts(experiment_run):
     assert {k: v for k, v in runner.get(active["experiment_id"])["diagnostic"].items() if k != "diagnostic_ref"} == {
         "code": "solver_timeout", "message": "Exceeded 0.25 seconds",
         "profile_timeout_seconds": 10, "budget_remaining_seconds": .25, "timed_out_by": "budget",
+        "stage_timeout_seconds": .25,
         "phase": "executing",
         "execution_stage": "builtin",
     }

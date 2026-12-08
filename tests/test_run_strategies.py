@@ -233,13 +233,17 @@ def test_real_probe_overrun_warns_while_running_then_completes_validation(run):
             break
         sleep(.01)
     assert jobs.get(trial).status == "running"
+    progress = next(event.payload["progress"] for event in session.journal if event.event_type == "job_progress")
+    live_evidence = json.loads(files.resolve_path(progress["evidence_ref"]).read_text())
+    assert len(live_evidence["warnings"]) >= 1
     jobs.wait_for_turn(turn_id)
     result = runner.get(trial)
     assert result["status"] == "completed" and result["valid"]
     properties = result["analysis"]["properties"]
     assert properties["checks"] == 88 and properties["correctness"] == "passed"
     assert properties["deadline_compliant"] is False
-    assert properties["deadline_violations"][0]["overrun_seconds"] > 0
+    assert properties["deadline_violation_count"] > 0
+    assert properties["maximum_overrun_seconds"] > 0
     assert result["analysis"]["ablation"]["comparable"] is True
 
 
@@ -326,6 +330,9 @@ def test_hard_stop_retains_completed_verified_arm(run, stop):
     jobs.wait_for_turn(turn_id)
     result = runner.get(trial)
     assert result["status"] == ("cancelled" if stop == "cancel" else "timed_out")
+    if stop == "timeout":
+        assert result["diagnostic"]["profile_timeout_seconds"] == 4
+        assert 0 < result["diagnostic"]["stage_timeout_seconds"] < 4
     assert result["valid"] is True and result["metrics"]["expected_value"] == 17
     assert list(runner.allocations(scene, [trial])) == [(trial, [1, 0])]
     assert result["analysis"]["properties"]["checks"] == 88

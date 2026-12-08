@@ -109,7 +109,7 @@ def test_slow_probe_reports_before_return_and_keeps_checks_when_later_output_is_
 
     def report(update):
         updates.append(update)
-        if "warning" in update:
+        if "warning" in update and update["warning"].get("completed_checks") == 1:
             warning.set()
 
     with pytest.raises(ContractViolation) as failure:

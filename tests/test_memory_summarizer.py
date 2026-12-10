@@ -388,7 +388,9 @@ def test_valid_memory_writes_version_and_evidence_consistently(archive):
     assert any(link["source_id"] == ids["reflection"] for link in links)
     assert stored["status"] == "candidate" and stored["summary_method"] == "llm_extended"
     assert stored["source_scene_run_id"] == "run-a"
-    assert version["version"] == 1 and json.loads(version["content_json"]) == {**memory, "source_scene_run_id": "run-a"}
+    assert version["version"] == 1 and json.loads(version["content_json"]) == {
+        **memory, "source_scene_run_id": "run-a", "measured_outcomes": [],
+    }
     assert json.loads(version["evidence_json"])["evidence"] == memory["evidence"]
     assert json.loads(stored["scenario_features_json"]) == memory["scenario_features"]
     assert json.loads(stored["applicable_conditions_json"]) == memory["applicable_conditions"]
@@ -421,8 +423,8 @@ def test_failure_rolls_back_memory_version_and_links(archive, monkeypatch):
     path, ids = archive
     import rade_tasks.memory.summaries as module
     original = module._write_memories
-    def fail_after_write(db, run_id, memories, method):
-        original(db, run_id, memories, method)
+    def fail_after_write(db, run_id, memories, method, scene_evidence):
+        original(db, run_id, memories, method, scene_evidence)
         raise RuntimeError("injected failure after all inserts")
     monkeypatch.setattr(module, "_write_memories", fail_after_write)
     result = MemorySummarizer(_provider(_memory("raw_document", ids["scene"]))).summarize(path, "run-a")

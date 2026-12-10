@@ -49,7 +49,11 @@ class KnowledgeQueryTool(_KnowledgeTool):
                 "do not repeat a failed configuration without editing it. No cross-scene generalization is guaranteed. "
                 "Memories are unvalidated hypotheses, including failure lessons; test them with current-scene experiments. "
                 "The optional query ranks candidate text by matching terms (any term can match), including scene categories. "
-                "Results are compact and bounded; use knowledge_explain for full text and execution profiles."
+                "In measured_outcomes, expected_value is the score of selected_arm. "
+                "ablation.mechanism_delta is enabled minus disabled; versus_continuation_delta is enabled minus continuation. "
+                "Equal-budget deltas are available when comparable=true. "
+                "Use recipe's strategy_id, config_id, version, parameters and seed with experiment_run. "
+                "Results include at most two measured outcomes per memory; use knowledge_explain for full text and remaining measurements."
             ),
             parameters={
                 "type": "object",

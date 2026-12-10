@@ -1,7 +1,9 @@
 """Experiment records and comparisons over independently evaluated allocations."""
 
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
+import json
 from math import isclose
 
 
@@ -28,12 +30,51 @@ class ExperimentRecord:
     provenance: dict[str, object] = field(default_factory=dict)
     analysis: dict[str, object] = field(default_factory=dict)
 
+    @property
+    def outcome(self) -> dict:
+        record = asdict(self)
+        return measured_outcome(self.experiment_id, record, record)
+
+
+def measured_outcome(experiment_id: str, configuration: dict, result: dict) -> dict:
+    """Describe the retained result separately from the submitted experiment recipe.
+
+    An authored experiment returns the best of three arms. Its recipe reruns that
+    experiment with a current-scene incumbent; it does not execute only the winner.
+    """
+    recipe = {key: configuration[key] for key in ("strategy_id", "config_id", "version")}
+    parameters = configuration["parameters"]
+    recipe.update(parameters=json.loads(parameters) if isinstance(parameters, str) else deepcopy(parameters),
+                  seed=int(configuration["seed"]))
+    score = (result.get("metrics") or {}).get("expected_value")
+    ablation = (result.get("analysis") or {}).get("ablation")
+    comparison = None
+    if ablation is not None:
+        comparable = ablation["comparable"]
+        comparison = {
+            "arm_expected_values": {name: arm.get("expected_value") for name, arm in ablation["arms"].items()},
+            "comparable": comparable,
+            "mechanism_delta": ablation["mechanism_delta"] if comparable else None,
+            "versus_continuation_delta": ablation["versus_continuation_delta"] if comparable else None,
+            "attribution": ablation["attribution"],
+            "budget_seconds_per_arm": ablation["budget_seconds_per_arm"],
+        }
+    return {
+        "experiment_id": experiment_id, "status": result.get("status"), "valid": result.get("valid"),
+        "selected_arm": ablation.get("selected_arm") if ablation is not None else "direct" if score is not None else None,
+        "expected_value": score, "ablation": comparison,
+        "recipe_scope": "submitted_experiment", "recipe": recipe,
+        "incumbent_experiment_id": configuration.get("incumbent_experiment_id")
+                                   or configuration.get("provenance", {}).get("incumbent_experiment_id"),
+    }
+
 
 def query_experiment(
     lookup: Callable[[str], ExperimentRecord], experiment_id: str, baseline_experiment_id: str | None,
 ) -> dict:
     experiment = lookup(experiment_id)
     result = asdict(experiment)
+    result["outcome"] = experiment.outcome
     del result["scene_digest"]
     del result["task_id"]
     del result["allocation_digest"]

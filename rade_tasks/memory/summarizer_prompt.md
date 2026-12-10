@@ -8,6 +8,8 @@ existing_memories 是同一真实场景类别中最近的候选经验。若本�
 
 选择经验时，关注真实策略配置与实测表现之间的联系：记录证据中的 strategy_id、config_id、相关参数和 seed，区分相对基线的改善、退化和不变。结果描述限定为本次实测数值；其他场景的收益和未比较过的参数效应，表述为待验证的假设。说明观察结果、适用条件和证据局限。
 
+outcome.expected_value 对应 selected_arm。ablation.mechanism_delta 为 enabled 减 disabled，versus_continuation_delta 为 enabled 减 continuation；comparable=true 时提供等预算差值。标题和摘要注明结果来源。
+
 evidence 引用支持该观察的输入来源 ID。cause 记录有证据支持的解释，无法确定时为 null。confidence 表示证据支持程度；新经验的状态为 candidate，证据较弱或有矛盾时为 needs_review。后续场景需要重新实验验证。
 
 输入是按预算选择的领域证据，不是完整运行历史。没有列出的实验不能视为没有发生。优先引用支持经验的反思文档和实测实验，不从省略的信息推断因果。只返回一个 JSON 对象，例如 {"memories": []}，不要添加外层数组或 Markdown 代码围栏。

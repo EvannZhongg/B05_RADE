@@ -3,6 +3,7 @@
 import json
 
 from ..scene import SceneState
+from ..experiments import measured_outcome
 
 
 def _profile(profile: dict) -> dict:
@@ -29,7 +30,8 @@ def summary_content(kind: str, content: object) -> dict:
             "proposal": {key: value[:2000] if isinstance(value, str) else value for key, value in proposal.items()
                          if key in {"hypothesis", "conclusion", "experiment_id", "reference_experiment_id", "expected_value_effect"}},
             "evidence": [{"experiment_id": item.get("experiment_id"), "expected_value": item.get("expected_value"),
-                          "profile": _profile(item.get("profile", {}))} for item in content.get("evidence", [])[:2]],
+                          "profile": _profile(item.get("profile", {})), "outcome": item.get("outcome")}
+                         for item in content.get("evidence", [])[:2]],
         }
     if kind in {"job_completed", "job_failed", "job_cancelled", "job_interrupted"}:
         result = content.get("result_summary") or {}
@@ -42,6 +44,10 @@ def summary_content(kind: str, content: object) -> dict:
             "metrics": {key: metrics[key] for key in ("expected_value", "total_value", "assigned_workers", "covered_tasks") if key in metrics},
             "comparison": {key: comparison[key] for key in ("baseline_experiment_id", "baseline_expected_value", "expected_value_delta") if key in comparison},
             "diagnostic": str(result.get("diagnostic") or content.get("error") or "")[:800],
+            "outcome": measured_outcome(content["job_id"], content["configuration"], {
+                           **result, "status": result.get("status", kind.removeprefix("job_")),
+                       })
+                       if content.get("configuration") else None,
         }
     if kind == "error":
         return {key: str(content[key])[:800] for key in ("type", "code", "message") if key in content}

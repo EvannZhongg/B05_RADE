@@ -303,7 +303,8 @@ def test_over_quota_arm_is_deliverable_but_cannot_establish_equal_budget_gain(ru
     assert ablation["mechanism_delta"] is None and ablation["versus_continuation_delta"] is None
     assert ablation["observed_mechanism_delta"] == 7
     assert ablation["arms"]["enabled"]["correctness"] == "passed"
-    assert ablation["arms"]["enabled"]["deadline"]["overrun_seconds"] >= .09
+    assert ablation["arms"]["enabled"]["deadline"]["overrun_seconds"] > 0
+    assert ablation["arms"]["enabled"]["deadline"]["deadline_compliant"] is False
     assert result["metrics"]["expected_value"] == 17
 
 
@@ -408,6 +409,56 @@ def test_knowledge_query_reuses_authored_version_without_importing_on_read(run, 
     jobs.wait_for_turn(turn_id)
     assert other.get(result["experiments"][0]["experiment_id"])["metrics"]["expected_value"] == 17
     assert other_files.resolve_path(definition["snapshot_ref"]).is_file()
+
+
+def test_continuation_winner_memory_returns_an_executable_experiment_recipe(run, tmp_path):
+    from agent_runtime.knowledge_tools import KnowledgeQueryTool, KnowledgeExplainTool
+    from rade_tasks.knowledge import KnowledgeService, scene_scope
+    from rade_tasks.memory.collector import archive_scene_run, make_document
+    from rade_tasks.memory.migrations import initialize_database
+    from rade_tasks.memory.summaries import summarize_measured_run
+
+    runner, scene, session, turn_id, jobs, files = run
+    baseline = runner.submit("marginal_greedy", "default", scene, turn_id, deadline=monotonic() + 30)["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    candidate = runner.submit("authored", "default", scene, turn_id, deadline=monotonic() + 30,
+                              registration=registration())["experiment_id"]
+    jobs.wait_for_turn(turn_id)
+    record = runner.get(candidate)
+    assert record["outcome"]["selected_arm"] == "continuation"
+    assert record["outcome"]["expected_value"] == 17
+    assert record["outcome"]["ablation"]["arm_expected_values"]["enabled"] == 10
+    database = tmp_path / "knowledge.sqlite3"
+    initialize_database(database)
+    task = {"task_id": turn_id, "status": "completed", "mode": "rethink", "scene_digest": scene.digest,
+            "filename": scene.filename, "scene_scope": scene_scope(scene.state), "experiment_id": candidate,
+            "baseline_experiment_id": baseline, "baseline_expected_value": 10, "expected_value": 17}
+    archive_scene_run(database, session.session_id, task, tuple(session.journal),
+                      [make_document(turn_id, "scene", "input", json.dumps({"P": scene.state.snapshot.P,
+                                                                          "v": scene.state.snapshot.v}))])
+    assert summarize_measured_run(database, turn_id).status == "completed"
+    knowledge = KnowledgeService(database)
+    other_path = tmp_path / "other" / "files"
+    other_path.mkdir(parents=True)
+    other_files = Workspace(other_path)
+    other = ExperimentRunner(BUILTIN_STRATEGIES, jobs, other_files)
+    context = SceneToolContext(workspace=other_files, session=session, experiments=other, knowledge=knowledge,
+                               scene=scene, deadline=monotonic() + 30)
+    memory, = KnowledgeQueryTool().execute({}, context)["memories"]
+    outcome, = memory["measured_outcomes"]
+    recipe = outcome["recipe"]
+    assert outcome["selected_arm"] == "continuation"
+    assert recipe["strategy_id"] == "authored" and recipe["version"] == record["version"]
+    assert recipe["available"] is True and recipe["validation"]["current_scene"] == "validated"
+    detail = KnowledgeExplainTool().execute({"id": memory["memory_id"]}, context)
+    assert detail["measured_outcomes"] == memory["measured_outcomes"]
+    # The existing experiment API executes the recipe, with the new task's incumbent.
+    request = {key: recipe[key] for key in ("strategy_id", "config_id", "version", "parameters", "seed")}
+    submitted = ExperimentRunTool().execute({"experiments": [request]}, context)
+    jobs.wait_for_turn(turn_id)
+    repeated = other.get(submitted["experiments"][0]["experiment_id"])
+    assert repeated["status"] == "completed" and repeated["metrics"]["expected_value"] == 17
+    assert repeated["outcome"]["recipe"] == request
 
 
 def test_experiment_schema_rejects_flat_registration_and_accepts_reuse(run):

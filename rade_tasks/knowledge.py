@@ -164,6 +164,7 @@ def _experiment_evidence(
             "expected_value": expected_value, "result_ref": record.result_ref,
             "allocation_digest": record.allocation_digest,
             "analysis": record.analysis,
+            "outcome": record.outcome,
         })
 
     return evidence

@@ -51,7 +51,9 @@ def search_memories(database: Path, scope: dict[str, str], query: str, limit: in
     with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute(
-            """SELECT m.*, r.scene_scope_json FROM memories m
+            """SELECT m.*, r.scene_scope_json,
+                      (SELECT v.content_json FROM memory_versions v WHERE v.memory_id = m.memory_id
+                       ORDER BY v.version DESC LIMIT 1) AS content_json FROM memories m
                JOIN scene_runs r ON r.scene_run_id = m.source_scene_run_id
                WHERE m.status IN ('candidate', 'needs_review')
                  AND json_extract(r.scene_scope_json, '$.worker_capacity') = ?
@@ -79,6 +81,9 @@ def search_memories(database: Path, scope: dict[str, str], query: str, limit: in
                                              "confidence", "status", "source_scene_run_id")}
             item["summary"] = (item["summary"] or "")[:400]
             item["experience_rule"] = (item["experience_rule"] or "")[:600]
+            outcomes = json.loads(row["content_json"])["measured_outcomes"]
+            item["measured_outcomes"] = outcomes[:2]
+            item["measured_outcome_count"] = len(outcomes)
             sources = _sources(db, row["memory_id"])
             item["source_reflection_ids"] = sources["source_reflection_ids"][:5]
             item["details_available"] = True
@@ -87,7 +92,7 @@ def search_memories(database: Path, scope: dict[str, str], query: str, limit: in
             item["same_scale"] = same_scale
             found.append(item)
     found.sort(key=lambda item: (not item["same_scale"], -item["match_score"]))
-    # Full text, evidence and effective profiles remain accessible through explain.
+    # Full text and additional measurements remain accessible through explain.
     selected, size = [], 2
     for item in found:
         length = len(json.dumps(item, ensure_ascii=False)) + 2

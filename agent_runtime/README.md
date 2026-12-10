@@ -311,6 +311,15 @@ worker 会先扫描源码中的 NumPy、SciPy optimize/linalg/sparse 和公开�
 原始差值只作为 `observed_mechanism_delta` 和 `observed_versus_continuation_delta` 保留。
 所有组均按配额完成时才提供等预算差值；更高分不自动构成等预算改进证据。
 最终保留最高合法结果，包含超出软配额返回的结果；`selected_arm` 标明来源。
+领域层的 `ExperimentRecord.outcome` 与实验查询的 `outcome` 将结果来源和提交配置分开：
+`expected_value` 属于 `selected_arm`（直接求解为 `direct`）；
+`ablation.arm_expected_values` 分别记录 enabled、disabled、continuation 的独立分数。
+`comparable=false` 时，两项等预算差值始终为 null。continuation 获胜不支持将最高分归因于新增机制。
+`recipe_scope=submitted_experiment` 的 `recipe` 含精确版本、配置、参数及 seed，可用于现有 `experiment_run`。
+它重跑整个提交实验，使用当前场景的 incumbent；它不承诺单独执行获胜分支或复现旧场景分数。
+确定性经验的标题及摘要显示获胜分支；服务端将所引实验的 `measured_outcomes` 写入经验版本，
+可选模型提取也使用同一领域事实。`knowledge_query` 在文字截断之外保留至多两项结构化测量及总数，
+recipe 附带源码可用性与场景验证状态；`knowledge_explain` 返回全部测量。经验修订保留之前所引测量。
 实验总预算、场景硬截止或用户取消会终止进程，并保留已完成检查及已独立验证的消融组。
 未完成消融始终标为不可比；场景交付已有最优合法结果，取消状态不会因此改为成功。
 数值事实不证明作者正确实现了机制开关，也不自动验证自然语言原因。

@@ -2,7 +2,7 @@
 
 RADE 使用官方文件名读取场景，通过 Bridge 逐场景执行两种反思模式，并立即导出一基任务编号的 `results`。评测入口为 `bash run.sh --task all --test --out-dir /output`。
 
-依据：[赛题说明](反思式决策赛题信息/反思式决策赛题信息.md)第二至五节、同目录的十个自测 JSON，以及官方输出格式和运行入口补充约定。文件名、索引与入口以补充约定为准。
+依据：[赛题说明](反思式决策赛题信息/反思式决策赛题信息.md)第二至五节、选手提交模板和《关于B05赛题问题解答的公告》。
 
 ## 架构与执行链路
 
@@ -82,12 +82,26 @@ sum_j v[j] * (1 - product_{i assigned to j}(1 - P[i][j]))
 
 正式场景按原始文件名放入输入目录。仓库自测文件已符合官方命名，无须重命名；可以直接将 `docs/反思式决策赛题信息/赛题自测场景` 挂载至 `/input`，或将十个 JSON 原样复制到自测输入目录。
 
-## 构建与运行
+## 打包与断网构建
+
+在安装了 Python 3.11+、Git 和 Docker 的联网机器上，从仓库根目录执行以下命令。将示例队名替换为正式队名。
+
+```bash
+python scripts/package_contest.py "示例队"
+docker build --platform linux/amd64 --network=none --no-cache -t rade-contest:1.0 .
+```
+
+打包脚本在 Dockerfile 指定的 Linux amd64 基础镜像中执行 `pip download`，按 `requirements.txt` 选择 CPython 3.13 的二进制包，并用 `uv.lock` 校验 SHA-256。生成的 `wheelhouse/` 供本地构建使用，无需提交到 Git。更新依赖后，用 `requirements.txt` 文件头的命令重新导出清单，将旧的 `wheelhouse/` 移出构建目录后再打包。
+
+上传 `tmp/pkg/<队伍名称>_代码_<时间戳>.zip`。压缩包根目录包含 Dockerfile、run.sh、依赖清单、wheelhouse 和运行源码。源码按 Git 跟踪的文件列表读取工作区内容，新增的运行文件须先加入版本控制。不要上传 Docker 镜像、个人配置或密钥。可解压 ZIP 到空目录，在该目录执行上面的构建命令复核交付内容。
+
+评测机需要能获取或已缓存 `python:3.13.12-slim-bookworm`。构建时 pip 仅从 `wheelhouse/` 安装，随后执行 `pip check` 及 NumPy、SciPy 导入和匹配检查。两个 tiktoken 词表由仓库内的压缩文件生成。最终镜像只复制已安装的环境、运行代码和词表缓存。
+
+## 运行
 
 以下为 Bash 命令。在 PowerShell 中将换行续接符 `\` 改为反引号，或将每条命令写成一行。先创建 `.RADE`、`contest-output` 并准备好 `contest-input`；首次运行的空 `.RADE` 目录会由内置默认资源初始化。
 
 ```bash
-docker build -t rade-contest:1.0 .
 docker run --rm --init \
   --mount type=bind,src="$(pwd)/contest-input",dst=/input,readonly \
   --mount type=bind,src="$(pwd)/contest-output",dst=/output \
@@ -96,13 +110,9 @@ docker run --rm --init \
   rade-contest:1.0 --task all --test --out-dir /output
 ```
 
-在宿主环境中设置默认 Provider 引用的 `LLM_BASE_URL`、`LLM_API_KEY` 和 `LLM_MODEL`，或改用 `.RADE/.env`。不要将真实密钥写入 Dockerfile。镜像构建上下文通过 `.dockerignore` 仅包含所需源码与依赖定义，排除本地配置、密钥、自测答案、运行目录、前端构建产物和 Node 依赖。赛题批处理不需要 Node、GUI HTTP 服务或 GPU。
-
-镜像使用 `uv 0.10.0` 和 `uv sync --frozen --no-dev --no-editable` 安装项目。NumPy 与 SciPy 是默认运行依赖，本地与镜像中的自研算法均可直接导入，用于数组运算、匹配、数值优化、稀疏矩阵和图算法；内置算法仍使用现有标准库实现。兼容版本和平台 wheel 由 `uv.lock` 固定，完整依赖清单见该文件。镜像构建会以 warnings-as-errors 检查两库导入及 SciPy 匹配内核。
+在宿主环境中设置默认 Provider 引用的 `LLM_BASE_URL`、`LLM_API_KEY` 和 `LLM_MODEL`，或改用 `.RADE/.env`。不要将真实密钥写入 Dockerfile。镜像构建上下文通过 `.dockerignore` 仅包含所需源码、依赖清单和本地安装包，排除本地配置、密钥、自测答案、运行目录、前端构建产物和 Node 依赖。赛题批处理不需要 Node、GUI HTTP 服务或 GPU。
 
 求解进程继承部署环境的 BLAS/OpenMP 线程设置；应用不强制单核配额或覆盖线程变量。算法的并行设置见[算法说明](../rade_tasks/algorithms/README.md)。
-
-构建需要访问镜像仓库、Python 包源和 tiktoken 的公开词表下载地址。镜像在构建时缓存 `cl100k_base`、`o200k_base`，供 LiteLLM 的 Qwen 等模型 token 估算使用，运行时不必再次下载这两个词表。
 
 `--task` 默认且仅支持 `all`，处理所有匹配正式命名的输入文件；`--test` 按官方模板仅接收，不改变执行流程。输入按文件名排序，每个文件依次执行两种模式；当前结果立即写出，不等待整批计算完成。可以在镜像名后添加 `--mode norethink` 或 `--mode rethink` 单独运行一种模式。只运行一种模式不构成完整提交。输入目录无匹配文件时退出码为 1；场景失败或超时时继续处理其余场景，最终退出码为 1；全部任务完成时为 0。标准输出每行一个结构化任务结果，错误诊断在标准错误中。成功判定依据本次任务终态，不扫描旧输出作为成功依据。
 
@@ -114,15 +124,6 @@ bash run.sh --task all --test --out-dir /output
 ```
 
 输入取 `DATA_ROOT`，默认 `/input`。输出优先取 `--out-dir`，其次取 `OUTPUT_DIR`，默认 `/output`。本地自测可设置 `DATA_ROOT` 为输入目录，并通过 `--out-dir` 指向本地输出目录；配置目录仍默认为当前目录下的 `.RADE/`。相对目录在启动时解析为绝对路径，再作为 Bridge 进程参数传入 Runtime。
-
-构建验证后按团队编号与版本号导出：
-
-```bash
-docker save -o team_number_image_1.0.tar rade-contest:1.0
-docker load -i team_number_image_1.0.tar
-```
-
-将 `team_number` 替换为正式团队编号。代码、Dockerfile 和本运行说明应一起提交。
 
 ## 正式评测需确认的事项
 

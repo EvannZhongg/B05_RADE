@@ -1,12 +1,14 @@
-# Python 3.13; runtime dependencies are pinned in requirements.txt (exported from uv.lock).
+# Python 3.13.12, Linux amd64. Prepare wheelhouse/ with scripts/package_contest.py.
+# NumPy 2.5.5, SciPy 1.18.1.
 # API libraries: openai==2.54.0, litellm==1.105.0, mcp==2.2.0.
 FROM python:3.13.12-slim-bookworm AS build
 WORKDIR /opt/rade
 COPY requirements.txt ./
-# pip honors the build host's package index configuration. --timeout keeps an
-# unreachable index from holding the build open indefinitely.
-RUN python -m venv /opt/rade/.venv \
- && /opt/rade/.venv/bin/pip install --no-cache-dir --timeout 60 --retries 3 -r requirements.txt
+COPY wheelhouse/ /wheelhouse/
+RUN python -m venv /opt/rade/.venv
+RUN .venv/bin/python -m pip install --no-cache-dir --no-index --find-links=/wheelhouse \
+    --only-binary=:all: -r requirements.txt
+RUN .venv/bin/python -m pip check
 COPY agent_core ./agent_core
 COPY agent_runtime ./agent_runtime
 COPY rade_tasks ./rade_tasks

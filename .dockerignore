@@ -4,6 +4,8 @@
 !pyproject.toml
 !uv.lock
 !requirements.txt
+!wheelhouse/
+!wheelhouse/*.whl
 !LICENSE
 !run.sh
 !agent_core/
